@@ -51,6 +51,42 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
+    // Only one daemon, ever, on this data: two would both decrypt with the
+    // same OMEMO device and overwrite each other's sessions, after which
+    // messages can't be read. The bus name is claimed first, before waiting
+    // for the keyring (when a second one is most likely: started at login,
+    // then by opening the window), and the data directory stays locked.
+    let connection = zbus::connection::Builder::session()?
+        .build()
+        .await
+        .context("could not connect to the session bus")?;
+    // The object server first: until the objects are there, calls get an
+    // error at once (which callers retry) instead of no answer at all.
+    let _ = connection.object_server();
+    if let Err(e) = connection
+        .request_name_with_flags(
+            DAEMON_BUS_NAME,
+            zbus::fdo::RequestNameFlags::DoNotQueue.into(),
+        )
+        .await
+    {
+        tracing::info!("another Piopio daemon is running ({e}); leaving it to that one");
+        return Ok(());
+    }
+    let dir = store::data_dir();
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let lock = std::fs::File::create(dir.join("daemon.lock"))?;
+    // A daemon that just quit may still be letting go: give it a moment.
+    let mut tries = 0;
+    while lock.try_lock().is_err() {
+        tries += 1;
+        if tries > 50 {
+            tracing::info!("another Piopio daemon has this data open; leaving it to that one");
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+
     // At login the keyring may still be locked (signing in with a PIN, a
     // fingerprint or automatically doesn't unlock it): wait for it rather
     // than give up, which would leave Start at Login doing nothing.
@@ -78,26 +114,22 @@ async fn main() -> anyhow::Result<()> {
     let (quit_tx, mut quit_rx) = watch::channel(false);
     let accounts = Arc::new(Mutex::new(daemon::Accounts::new(store.clone())));
 
-    let connection = zbus::connection::Builder::session()?
-        .serve_at(
-            ROOT_PATH,
-            daemon::Daemon::new(accounts.clone(), quit_tx.clone()),
-        )?
-        .serve_at(ROOT_PATH, zbus::fdo::ObjectManager)?
-        .build()
-        .await
-        .context("could not connect to the session bus")?;
+    connection
+        .object_server()
+        .at(ROOT_PATH, zbus::fdo::ObjectManager)
+        .await?;
 
     activity::watch_ui(&connection).await?;
-    let quit_tx_for_window = quit_tx;
+    let quit_tx_for_window = quit_tx.clone();
     accounts.lock().await.load(&connection).await?;
-    // Claim the name last, so activated callers find the accounts already exported.
+    // The root object last: callers find the accounts already exported.
     connection
-        .request_name(DAEMON_BUS_NAME)
-        .await
-        .with_context(|| {
-            format!("could not claim {DAEMON_BUS_NAME}; is another daemon running?")
-        })?;
+        .object_server()
+        .at(
+            ROOT_PATH,
+            daemon::Daemon::new(accounts.clone(), quit_tx.clone()),
+        )
+        .await?;
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         "{DAEMON_BUS_NAME} is running"
@@ -130,5 +162,6 @@ async fn main() -> anyhow::Result<()> {
     }
 
     accounts.lock().await.stop_all().await;
+    drop(lock);
     Ok(())
 }

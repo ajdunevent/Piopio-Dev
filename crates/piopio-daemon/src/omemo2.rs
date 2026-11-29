@@ -622,6 +622,57 @@ pub async fn encrypt(shared: &Shared, recipients: &[BareJid], envelope: &str) ->
     )
 }
 
+/// The OMEMO 2 side of [`crate::omemo::repair`]: a fresh session with
+/// `jid`'s `device`, announced with an empty key transport message.
+pub async fn repair(shared: &Session, jid: &BareJid, device: u32) {
+    let Ok(own_id) = with_own2(shared, |k| k.device_id).await else {
+        return;
+    };
+    if (*jid == shared.jid && device == own_id) || !crate::omemo::may_repair(shared, 2, jid, device)
+    {
+        return;
+    }
+    let encrypted = {
+        let _sessions = shared.omemo.sessions.lock().await;
+        let _ = shared
+            .store
+            .delete_omemo_session_v(2, shared.account_id, jid.to_string(), device)
+            .await;
+        let Some(mut session) = session_for(shared, jid, device).await else {
+            tracing::info!(%jid, device, "can't rebuild the OMEMO 2 session: no usable bundle");
+            return;
+        };
+        let mut key_material = [0u8; 48];
+        if getrandom::fill(&mut key_material).is_err() {
+            return;
+        }
+        let e = session.encrypt(&key_material);
+        save_session(shared, jid, device, &session).await;
+        let mut key = Element::builder("key", NS)
+            .attr(n("rid"), device.to_string())
+            .append(B64.encode(&e.data));
+        if e.kex {
+            key = key.attr(n("kex"), "true");
+        }
+        // A header and no payload: a key transport message.
+        Element::builder("encrypted", NS)
+            .append(
+                Element::builder("header", NS)
+                    .attr(n("sid"), own_id.to_string())
+                    .append(
+                        Element::builder("keys", NS)
+                            .attr(n("jid"), jid.as_str())
+                            .append(key.build())
+                            .build(),
+                    )
+                    .build(),
+            )
+            .build()
+    };
+    crate::omemo::send_key_transport(shared, jid, encrypted).await;
+    tracing::info!(%jid, device, "rebuilt a broken OMEMO 2 session");
+}
+
 /// What an OMEMO 2 message carried.
 pub enum Opened {
     /// The envelope's content elements, and whether the device is trusted.

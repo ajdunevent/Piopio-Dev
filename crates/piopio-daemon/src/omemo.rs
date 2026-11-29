@@ -859,6 +859,97 @@ async fn session_for(shared: &Shared, jid: &BareJid, device: u32) -> Option<omem
     Some(session)
 }
 
+// --- repairing ---------------------------------------------------------------
+
+/// When each device's session was last rebuilt (account/version/jid/device).
+static REPAIRED: std::sync::Mutex<Option<HashMap<String, std::time::Instant>>> =
+    std::sync::Mutex::new(None);
+
+/// At most once an hour for a device: a repair that didn't help won't
+/// help again at once.
+pub(crate) fn may_repair(shared: &Shared, version: u8, jid: &BareJid, device: u32) -> bool {
+    let key = format!("{}/{version}/{jid}/{device}", shared.account_id);
+    let mut map = REPAIRED.lock().expect("lock");
+    let map = map.get_or_insert_default();
+    if map
+        .get(&key)
+        .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(3600))
+    {
+        return false;
+    }
+    map.insert(key, std::time::Instant::now());
+    true
+}
+
+/// Whether a decryption failure means the session with the sending device
+/// is broken (rather than the message not being for us at all).
+pub fn worth_repairing(why: &str) -> bool {
+    !why.contains("not encrypted for this device") && !why.contains("could not be loaded")
+}
+
+/// A message from `jid`'s `device` couldn't be decrypted: our session with
+/// it is broken (two copies of a device both used it, say). Starts a fresh
+/// one from the device's bundle and sends it an empty key transport message,
+/// so the device switches to the new session and its next messages can be
+/// read. What Conversations does too.
+pub async fn repair(shared: &Session, jid: &BareJid, device: u32) {
+    let Ok((own_id, _)) = own_device(shared).await else {
+        return;
+    };
+    if (*jid == shared.jid && device == own_id) || !may_repair(shared, 1, jid, device) {
+        return;
+    }
+    let encrypted = {
+        let _sessions = shared.omemo.sessions.lock().await;
+        let _ = shared
+            .store
+            .delete_omemo_session_v(1, shared.account_id, jid.to_string(), device)
+            .await;
+        let Some(mut session) = session_for(shared, jid, device).await else {
+            tracing::info!(%jid, device, "can't rebuild the OMEMO session: no usable bundle");
+            return;
+        };
+        let mut key_material = [0u8; 32];
+        let mut iv = [0u8; 12];
+        if getrandom::fill(&mut key_material).is_err() || getrandom::fill(&mut iv).is_err() {
+            return;
+        }
+        let e = session.encrypt(&key_material);
+        save_session(shared, jid, device, &session).await;
+        let mut key = Element::builder("key", ns::LEGACY_OMEMO)
+            .attr(n("rid"), device.to_string())
+            .append(B64.encode(&e.data));
+        if e.prekey {
+            key = key.attr(n("prekey"), "true");
+        }
+        // A header and no payload: a key transport message.
+        Element::builder("encrypted", ns::LEGACY_OMEMO)
+            .append(
+                Element::builder("header", ns::LEGACY_OMEMO)
+                    .attr(n("sid"), own_id.to_string())
+                    .append(key.build())
+                    .append(
+                        Element::builder("iv", ns::LEGACY_OMEMO)
+                            .append(B64.encode(iv))
+                            .build(),
+                    )
+                    .build(),
+            )
+            .build()
+    };
+    send_key_transport(shared, jid, encrypted).await;
+    tracing::info!(%jid, device, "rebuilt a broken OMEMO session");
+}
+
+/// Sends a key transport message (stored, so an offline device gets it).
+pub(crate) async fn send_key_transport(shared: &Session, jid: &BareJid, encrypted: Element) {
+    let mut message = tokio_xmpp::parsers::message::Message::new(Some(Jid::from(jid.clone())));
+    message.type_ = tokio_xmpp::parsers::message::MessageType::Chat;
+    message.payloads.push(encrypted);
+    message.payloads.push(crate::rich::store_hint());
+    let _ = shared.send(message).await;
+}
+
 // --- receiving ---------------------------------------------------------------
 
 /// Decrypts an `<encrypted/>` from `sender` (a bare JID: a contact, or us).

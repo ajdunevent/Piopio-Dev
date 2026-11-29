@@ -325,10 +325,27 @@ impl Window {
             Ok(bus) => bus,
             Err(e) => return self.unreachable(&e),
         };
-        let paths = {
-            let bus = bus.clone();
-            run(async move { DaemonProxy::new(&bus).await?.list_accounts().await }).await
-        };
+        // The daemon holds its name from the start but only answers once
+        // its accounts are loaded (after the keyring opens, at login).
+        let mut paths;
+        let mut waited = 0;
+        loop {
+            paths = {
+                let bus = bus.clone();
+                run(async move { DaemonProxy::new(&bus).await?.list_accounts().await }).await
+            };
+            let starting = matches!(
+                &paths,
+                Err(zbus::Error::MethodError(name, _, _))
+                    if name.as_str() == "org.freedesktop.DBus.Error.UnknownObject"
+                        || name.as_str() == "org.freedesktop.DBus.Error.UnknownMethod"
+            );
+            if !starting || waited >= 600 {
+                break;
+            }
+            waited += 1;
+            glib::timeout_future(std::time::Duration::from_millis(500)).await;
+        }
         let paths = match paths {
             Ok(paths) => paths,
             Err(e) => return self.unreachable(&e),

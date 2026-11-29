@@ -575,6 +575,17 @@ async fn handle(
                     return;
                 }
                 tracing::info!(%peer, "an OMEMO 2 message could not be decrypted: {why}");
+                // A new message from a device we can't read: rebuild the
+                // session so its next ones can be.
+                if source != (Source::Archive { first_sync: true })
+                    && crate::omemo::worth_repairing(&why)
+                    && let Some(device) = crate::omemo2::sender_device(&encrypted)
+                {
+                    let (session, sender) = (session.clone(), sender.clone());
+                    tokio::spawn(
+                        async move { crate::omemo2::repair(&session, &sender, device).await },
+                    );
+                }
                 message.bodies.clear();
                 message.bodies.insert(Lang::default(), String::new());
                 v2_label = Some("omemo-failed");
@@ -662,6 +673,15 @@ async fn handle(
                         return;
                     }
                     tracing::info!(%peer, "an OMEMO message could not be decrypted: {why}");
+                    if source != (Source::Archive { first_sync: true })
+                        && crate::omemo::worth_repairing(&why)
+                    {
+                        let (session, sender, device) =
+                            (session.clone(), sender.clone(), encrypted.header.sid);
+                        tokio::spawn(async move {
+                            crate::omemo::repair(&session, &sender, device).await
+                        });
+                    }
                     (String::new(), "omemo-failed")
                 }
             }

@@ -85,9 +85,15 @@ impl TestDaemon {
             while !dbus.name_has_owner(name.clone()).await.unwrap() {
                 sleep(Duration::from_millis(50)).await;
             }
+            // The name comes first; the daemon answers once its accounts
+            // are loaded.
+            let daemon = DaemonProxy::new(&connection).await.unwrap();
+            while daemon.list_accounts().await.is_err() {
+                sleep(Duration::from_millis(50)).await;
+            }
         })
         .await
-        .expect("daemon claims its bus name");
+        .expect("daemon claims its bus name and answers");
 
         Some(Self {
             child,

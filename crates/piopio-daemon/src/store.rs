@@ -1317,6 +1317,27 @@ impl Store {
         .await
     }
 
+    /// Forgets the session with a device (to start a fresh one).
+    pub async fn delete_omemo_session_v(
+        &self,
+        version: u8,
+        account: i64,
+        jid: String,
+        device_id: u32,
+    ) -> anyhow::Result<()> {
+        let table = omemo_table(version, "sessions");
+        self.with(move |db| {
+            db.execute(
+                &format!(
+                    "DELETE FROM {table} WHERE account_id = ?1 AND jid = ?2 AND device_id = ?3"
+                ),
+                params![account, jid, device_id],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn set_omemo_session_v(
         &self,
         version: u8,

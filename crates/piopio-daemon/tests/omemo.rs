@@ -7,7 +7,7 @@ mod common;
 
 use std::collections::HashMap;
 
-use common::{TestDaemon, message, test_server, text, wait_for};
+use common::{TestDaemon, message, test_server, text, wait_for, wait_until_connected};
 
 #[tokio::test]
 async fn encryption_and_trust() {
@@ -261,4 +261,99 @@ async fn verifying_covers_both_versions() {
     })
     .await;
     assert_eq!(text(&device, "trust"), "verified");
+}
+
+/// A session that broke (a device's data rolled back, as when two copies of
+/// it both used it): the reader can't decrypt, rebuilds the session and
+/// tells the sender, and the next message is readable again.
+#[tokio::test]
+async fn broken_session_repairs_itself() {
+    if test_server().is_none() {
+        eprintln!("PIOPIO_TEST_SERVER not set; skipping");
+        return;
+    }
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    let zoe = TestDaemon::start().await.unwrap();
+    let abe = TestDaemon::start().await.unwrap();
+    let (zoe_path, zoe_account) = zoe.add_local("zoe").await;
+    let (abe_path, _) = abe.add_local("abe").await;
+    zoe.wait_published(&zoe_path).await;
+    abe.wait_published(&abe_path).await;
+    let chat = zoe
+        .conversation(zoe_account.start_chat("abe@localhost").await.unwrap())
+        .await;
+    wait_for(20, "the conversation to be encrypted", || async {
+        (chat.encryption().await.unwrap() != "none").then_some(())
+    })
+    .await;
+    let abe_got = |body: &'static str| {
+        let (abe, abe_path) = (&abe, abe_path.clone());
+        async move {
+            wait_for(30, "Abe's copy of the message", || async {
+                let c = abe.conversation_with(&abe_path, "zoe@localhost").await?;
+                let m = abe.conversation(c).await.get_messages("", 30).await.ok()?;
+                m.into_iter().find(|m| {
+                    text(m, "body") == body
+                        || (text(m, "encryption") == "omemo-failed" && body == "?")
+                })
+            })
+            .await
+        }
+    };
+    chat.send("one", HashMap::new()).await.unwrap();
+    abe_got("one").await;
+
+    // Zoe's data as it is now, to roll back to.
+    let snapshot = tempfile::tempdir().unwrap();
+    let data = zoe.data.clone();
+    zoe.daemon().await.quit().await.unwrap();
+    drop(zoe);
+    copy(data.path(), snapshot.path());
+    let zoe = TestDaemon::start_with(data.clone()).await.unwrap();
+    let accounts = zoe.daemon().await.list_accounts().await.unwrap();
+    wait_until_connected(&zoe.account(accounts[0].clone()).await).await;
+    let chat = zoe
+        .conversation(zoe.conversations(&accounts[0]).await[0].clone())
+        .await;
+    chat.send("two", HashMap::new()).await.unwrap();
+    abe_got("two").await;
+
+    // Rolled back: Zoe reuses keys Abe has already moved past.
+    zoe.daemon().await.quit().await.unwrap();
+    drop(zoe);
+    for entry in std::fs::read_dir(data.path()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            std::fs::remove_dir_all(path).unwrap();
+        } else {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    copy(snapshot.path(), data.path());
+    let zoe = TestDaemon::start_with(data.clone()).await.unwrap();
+    let accounts = zoe.daemon().await.list_accounts().await.unwrap();
+    wait_until_connected(&zoe.account(accounts[0].clone()).await).await;
+    let chat = zoe
+        .conversation(zoe.conversations(&accounts[0]).await[0].clone())
+        .await;
+    chat.send("three", HashMap::new()).await.unwrap();
+    let broken = abe_got("?").await;
+    assert_eq!(text(&broken, "encryption"), "omemo-failed");
+
+    // Abe rebuilt the session and told Zoe: her next message reads again.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    chat.send("four", HashMap::new()).await.unwrap();
+    let fixed = abe_got("four").await;
+    assert_ne!(text(&fixed, "encryption"), "omemo-failed");
 }
