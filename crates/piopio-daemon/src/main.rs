@@ -51,9 +51,37 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let key = store::database_key().await?;
+    // At login the keyring may still be locked (signing in with a PIN, a
+    // fingerprint or automatically doesn't unlock it): wait for it rather
+    // than give up, which would leave Start at Login doing nothing.
+    let mut asked = false;
+    let store = loop {
+        // An attempt can hang while the keyring waits to be unlocked.
+        let key = tokio::time::timeout(std::time::Duration::from_secs(30), store::database_key())
+            .await
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("the keyring didn't answer")));
+        let opened = match key {
+            Ok(key) => store::Store::open(&store::data_dir(), &key),
+            Err(e) => Err(e),
+        };
+        match opened {
+            Ok(store) => {
+                if asked {
+                    keyring_notice_done().await;
+                }
+                break store;
+            }
+            Err(e) => {
+                tracing::warn!("waiting for the keyring: {e:#}");
+                if !asked {
+                    asked = true;
+                    keyring_notice().await;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            }
+        }
+    };
     let dir = store::data_dir();
-    let store = store::Store::open(&dir, &key)?;
     tracing::debug!(dir = %dir.display(), "database open");
 
     let settings = settings::load(store.clone()).await;
@@ -113,4 +141,42 @@ async fn main() -> anyhow::Result<()> {
 
     accounts.lock().await.stop_all().await;
     Ok(())
+}
+
+/// One notification while the keyring is locked: Piopio can't read its
+/// messages until it's unlocked.
+async fn keyring_notice() {
+    let Ok(bus) = zbus::Connection::session().await else {
+        return;
+    };
+    let mut notification: std::collections::HashMap<&str, zbus::zvariant::Value<'_>> =
+        std::collections::HashMap::new();
+    notification.insert("title", "Piopio is waiting for your keyring".into());
+    notification.insert(
+        "body",
+        "Unlock it (or open Piopio) to start receiving messages.".into(),
+    );
+    let _ = bus
+        .call_method(
+            Some("org.freedesktop.portal.Desktop"),
+            "/org/freedesktop/portal/desktop",
+            Some("org.freedesktop.portal.Notification"),
+            "AddNotification",
+            &("keyring", notification),
+        )
+        .await;
+}
+
+async fn keyring_notice_done() {
+    if let Ok(bus) = zbus::Connection::session().await {
+        let _ = bus
+            .call_method(
+                Some("org.freedesktop.portal.Desktop"),
+                "/org/freedesktop/portal/desktop",
+                Some("org.freedesktop.portal.Notification"),
+                "RemoveNotification",
+                &("keyring",),
+            )
+            .await;
+    }
 }

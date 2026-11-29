@@ -1517,6 +1517,11 @@ pub async fn database_key() -> anyhow::Result<String> {
         let secret = item.secret().await?;
         return String::from_utf8(secret.to_vec()).context("the stored key is not text");
     }
+    // No key, but a database: the keyring isn't really open yet (locked
+    // at login, say). A new key would only lock us out of the database.
+    if data_dir().join("piopio.db").exists() {
+        anyhow::bail!("the keyring doesn't have the database key yet (is it locked?)");
+    }
     let mut raw = [0u8; 32];
     getrandom::fill(&mut raw).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
     let key: String = raw.iter().map(|b| format!("{b:02x}")).collect();
