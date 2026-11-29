@@ -70,6 +70,10 @@ pub async fn message(
         return;
     };
     if style.mentions_only && !mentioned {
+        tracing::debug!(
+            conversation = conversation.as_str(),
+            "no notification: not a mention"
+        );
         return;
     }
     let id = notification_id(conversation);
@@ -93,6 +97,9 @@ pub async fn message(
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
+        if !session.caught_up.load(Ordering::SeqCst) {
+            tracing::warn!("still catching up after five minutes; notifying anyway");
+        }
         tokio::time::sleep(GATHER).await;
         let Some(only) = PENDING
             .lock()
@@ -115,18 +122,30 @@ pub async fn message(
 
 /// Whether a conversation's messages notify right now: its style if so.
 async fn wanted(session: &Session, conversation: &OwnedObjectPath) -> Option<Style> {
+    let skip = |why: &str| {
+        tracing::info!(
+            conversation = conversation.as_str(),
+            "no notification: {why}"
+        );
+    };
     // Only the conversation being read needs none: with the window in the
     // background, or on another conversation, messages still notify.
     if crate::activity::viewing(conversation.as_str()) {
+        skip("the window shows the conversation");
         return None;
     }
-    let style = style(session, conversation).await?;
+    let Some(style) = style(session, conversation).await else {
+        skip("the conversation isn't loaded");
+        return None;
+    };
     if style.muted {
+        skip("muted");
         return None;
     }
     // Do not disturb (our own status) means it, unless this conversation
     // may ring through.
     if session.presence.lock().await.0 == "dnd" && !style.override_quiet {
+        skip("our status is Do Not Disturb");
         return None;
     }
     Some(style)
@@ -355,8 +374,10 @@ async fn show(session: &Session, id: &str, notification: HashMap<&str, Value<'_>
             &(id.as_str(), notification),
         )
         .await;
-    if let Err(e) = result {
-        tracing::debug!("notification not shown: {e}");
+    match result {
+        Ok(_) => tracing::info!(id, "notification shown"),
+        // The portal refused it (or isn't there): worth knowing.
+        Err(e) => tracing::warn!(id, "the notification portal refused a notification: {e}"),
     }
 }
 

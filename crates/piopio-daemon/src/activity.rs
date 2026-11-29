@@ -22,6 +22,7 @@ static VIEWING: Mutex<String> = Mutex::new(String::new());
 /// The window says which conversation is in front of the user ("" for
 /// none: unfocused, the list shown on a narrow window, nothing open).
 pub fn set_viewing(conversation: String) {
+    tracing::debug!(conversation, "the window shows");
     *VIEWING.lock().expect("lock") = conversation;
 }
 
@@ -44,7 +45,7 @@ pub async fn watch_ui(bus: &zbus::Connection) -> zbus::Result<()> {
         while let Some(change) = changes.next().await {
             if let Ok(args) = change.args() {
                 let present = args.new_owner().is_some();
-                tracing::debug!(present, "UI presence changed");
+                tracing::info!(window = present, "a Piopio window opened or closed");
                 if !present {
                     set_viewing(String::new());
                 }
