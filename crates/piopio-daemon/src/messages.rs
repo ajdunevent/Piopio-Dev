@@ -574,7 +574,12 @@ async fn handle(
                 if !encrypted.has_child("payload", crate::omemo2::NS) {
                     return;
                 }
-                tracing::info!(%peer, "an OMEMO 2 message could not be decrypted: {why}");
+                tracing::info!(
+                    %peer,
+                    %sender,
+                    device = crate::omemo2::sender_device(&encrypted),
+                    "an OMEMO 2 message could not be decrypted: {why}"
+                );
                 // A new message from a device we can't read: rebuild the
                 // session so its next ones can be.
                 if source != (Source::Archive { first_sync: true })
@@ -672,7 +677,12 @@ async fn handle(
                     if encrypted.payload.is_none() || replaces.is_some() {
                         return;
                     }
-                    tracing::info!(%peer, "an OMEMO message could not be decrypted: {why}");
+                    tracing::info!(
+                        %peer,
+                        %sender,
+                        device = encrypted.header.sid,
+                        "an OMEMO message could not be decrypted: {why}"
+                    );
                     if source != (Source::Archive { first_sync: true })
                         && crate::omemo::worth_repairing(&why)
                     {
