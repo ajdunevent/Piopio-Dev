@@ -313,6 +313,12 @@ impl Window {
         self.toasts.add_toast(adw::Toast::new(text));
     }
 
+    /// A toast that stays until it's dismissed, for something that matters.
+    pub fn toast_until_dismissed(&self, text: &str) {
+        self.toasts
+            .add_toast(adw::Toast::builder().title(text).timeout(0).build());
+    }
+
     /// Connects to the daemon (starting it if needed) and fills the window.
     async fn load(self: &Rc<Self>) {
         let bus = match client::bus().await {
@@ -333,6 +339,17 @@ impl Window {
         self.watch_objects(bus.clone());
         self.load_conversations(&bus).await;
         self.update_sidebar();
+        // With Run in Background on, make sure the desktop allows it.
+        let settings = run(async move {
+            let d = DaemonProxy::new(&bus).await?;
+            Ok::<_, zbus::Error>((d.run_in_background().await?, d.start_at_login().await?))
+        })
+        .await;
+        if let Ok((background, login)) = settings
+            && background
+        {
+            crate::background::ask(self, background, login);
+        }
     }
 
     fn unreachable(&self, error: &zbus::Error) {

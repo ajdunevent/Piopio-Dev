@@ -85,10 +85,6 @@ async fn main() -> anyhow::Result<()> {
         "{DAEMON_BUS_NAME} is running"
     );
 
-    tokio::spawn(background::apply(
-        connection.clone(),
-        settings.start_at_login(),
-    ));
     tokio::spawn(wake::watch(accounts.clone()));
     tokio::spawn(background::keep_status(
         connection.clone(),

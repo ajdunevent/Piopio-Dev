@@ -4,6 +4,7 @@
 //! window ends this process and frees its memory; the daemon keeps running.
 
 mod animation;
+mod background;
 mod calls;
 mod chat;
 mod client;

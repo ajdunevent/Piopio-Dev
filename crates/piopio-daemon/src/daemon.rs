@@ -184,14 +184,9 @@ impl Daemon {
     }
 
     #[zbus(property)]
-    async fn set_start_at_login(
-        &mut self,
-        on: bool,
-        #[zbus(connection)] connection: &zbus::Connection,
-    ) {
+    async fn set_start_at_login(&mut self, on: bool) {
         if let Some(s) = crate::settings::get() {
             s.set_start_at_login(on).await;
-            crate::background::apply(connection.clone(), s.start_at_login()).await;
         }
     }
 
@@ -203,14 +198,9 @@ impl Daemon {
     }
 
     #[zbus(property)]
-    async fn set_run_in_background(
-        &mut self,
-        on: bool,
-        #[zbus(connection)] connection: &zbus::Connection,
-    ) {
+    async fn set_run_in_background(&mut self, on: bool) {
         if let Some(s) = crate::settings::get() {
             s.set_run_in_background(on).await;
-            crate::background::apply(connection.clone(), s.start_at_login()).await;
         }
     }
 

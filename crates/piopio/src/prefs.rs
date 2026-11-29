@@ -103,7 +103,10 @@ fn build(
                 })
                 .await;
                 match result {
-                    Ok(login) => login_row.set_active(login),
+                    Ok(login) => {
+                        login_row.set_active(login);
+                        crate::background::ask(&w, on, login);
+                    }
                     Err(e) => w.toast(&client::explain(&e)),
                 }
             });
@@ -117,8 +120,14 @@ fn build(
             }
             let (d, on, w) = (d.clone(), row.is_active(), w.clone());
             glib::spawn_future_local(async move {
-                if let Err(e) = run(async move { d.set_start_at_login(on).await }).await {
-                    w.toast(&client::explain(&e));
+                let result = run(async move {
+                    d.set_start_at_login(on).await?;
+                    d.run_in_background().await
+                })
+                .await;
+                match result {
+                    Ok(background) => crate::background::ask(&w, background, on),
+                    Err(e) => w.toast(&client::explain(&e)),
                 }
             });
         });
