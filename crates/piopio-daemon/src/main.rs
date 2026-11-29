@@ -24,12 +24,14 @@ mod notify;
 mod omemo;
 mod omemo2;
 mod pep;
+mod readsync;
 mod rich;
 mod rooms;
 mod roster;
 mod session;
 mod settings;
 mod store;
+mod wake;
 
 use std::sync::Arc;
 
@@ -87,6 +89,7 @@ async fn main() -> anyhow::Result<()> {
         connection.clone(),
         settings.start_at_login(),
     ));
+    tokio::spawn(wake::watch(accounts.clone()));
     tokio::spawn(background::keep_status(
         connection.clone(),
         store.clone(),

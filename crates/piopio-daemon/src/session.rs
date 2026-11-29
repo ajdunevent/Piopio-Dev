@@ -402,6 +402,8 @@ async fn came_online(shared: Session, features: StreamFeatures) {
     crate::omemo::online(&shared).await;
     crate::rooms::online(&shared).await;
     messages::catch_up(&shared).await;
+    // What was read on other devices meanwhile (needs the caught-up messages).
+    crate::readsync::sync(&shared).await;
     crate::avatars::online(&shared).await;
 }
 

@@ -29,6 +29,7 @@ pub const FEATURES: &[&str] = &[
     "urn:xmpp:fallback:0",
     "http://jabber.org/protocol/muc",
     "urn:xmpp:bookmarks:1+notify",
+    "urn:xmpp:mds:displayed:0+notify",
     "urn:xmpp:avatar:metadata+notify",
     "http://jabber.org/protocol/chatstates",
     "urn:xmpp:jingle:1",

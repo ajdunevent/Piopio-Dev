@@ -23,6 +23,7 @@ finish-args:
   - --socket=pulseaudio
   # Phones: ringing through Quiet and Silent for chosen conversations.
   - --talk-name=org.sigxcpu.Feedback
+  - --system-talk-name=org.freedesktop.login1
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
   env:

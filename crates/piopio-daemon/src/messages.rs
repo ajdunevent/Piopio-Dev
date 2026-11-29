@@ -321,6 +321,11 @@ pub async fn incoming(session: &Session, mut message: Message) {
             return;
         }
         if let Some(items) = event.get_child("items", ns::PUBSUB_EVENT)
+            && crate::readsync::event(session, message.from.as_ref(), items).await
+        {
+            return;
+        }
+        if let Some(items) = event.get_child("items", ns::PUBSUB_EVENT)
             && crate::rooms::bookmark_event(session, message.from.as_ref(), items).await
         {
             return;
@@ -496,9 +501,9 @@ async fn handle(
     }
     if let Ok(Some(displayed)) = message.extract_payload::<Displayed>() {
         if outgoing {
-            // We read the chat on another device.
+            // We read the chat on another device, up to that message.
             if source != (Source::Archive { first_sync: true }) {
-                set_unread(session, &peer, 0).await;
+                crate::readsync::read_up_to_id(session, &peer, &displayed.id.0).await;
             }
         } else {
             mark(session, &peer, &displayed.id.0, state::DISPLAYED).await;
@@ -734,11 +739,16 @@ async fn handle(
         }
     }
 
-    if let Some((row, conversation)) = stored
-        && !outgoing
-        && source != (Source::Archive { first_sync: true })
-    {
-        crate::notify::message(session, &conversation, &row, true).await;
+    let first_sync = source == (Source::Archive { first_sync: true });
+    match stored {
+        // Sent from another device of ours: we were reading there.
+        Some((row, _)) if outgoing && !first_sync => {
+            crate::readsync::read_up_to(session, &peer, &row).await;
+        }
+        Some((row, conversation)) if !outgoing && !first_sync => {
+            crate::notify::message(session, &conversation, &row, true).await;
+        }
+        _ => {}
     }
 }
 
@@ -1013,12 +1023,16 @@ async fn handle_room(
     {
         crate::rooms::saw_archive_id(session, room.as_str(), id).await;
     }
-    // Every message, or only mentions, as the room's Notifications says.
-    if let Some((row, path)) = stored
-        && !outgoing
-        && !first_sync
-    {
-        crate::notify::message(session, &path, &row, mentions_us).await;
+    match stored {
+        // Sent from another device of ours: we were reading there.
+        Some((row, _)) if outgoing && !first_sync => {
+            crate::readsync::read_up_to(session, &room, &row).await;
+        }
+        // Every message, or only mentions, as the room's Notifications says.
+        Some((row, path)) if !first_sync => {
+            crate::notify::message(session, &path, &row, mentions_us).await;
+        }
+        _ => {}
     }
 }
 
@@ -1185,22 +1199,23 @@ async fn mark(session: &Session, peer: &BareJid, origin_id: &str, new_state: &'s
     }
 }
 
-async fn set_unread(session: &Session, peer: &BareJid, unread: u32) {
+/// Read elsewhere: lowers the conversation's unread count to `unread` (never
+/// raises it), and its notification follows.
+pub(crate) async fn lower_unread(session: &Session, peer: &BareJid, unread: u32) {
     let Ok((_, path)) = session.conversations.get(session, peer).await else {
         return;
     };
+    let mut left = unread;
     if let Some(iface) = session.conversations.iface(session, &path).await {
         let mut object = iface.get_mut().await;
-        if object.row.unread != unread {
-            object.row.unread = unread;
+        left = left.min(object.row.unread);
+        if object.row.unread != left {
+            object.row.unread = left;
             let _ = object.unread_changed(iface.signal_emitter()).await;
             let _ = session.store.update_conversation(object.row.clone()).await;
         }
     }
-    // Read on another device: its notification here is old news.
-    if unread == 0 {
-        crate::notify::withdraw(session, &path).await;
-    }
+    crate::notify::update(session, &path).await;
 }
 
 /// Fetches what arrived while we were offline from our own archive.
@@ -1548,6 +1563,16 @@ pub struct ConversationObject {
 impl ConversationObject {
     /// The Muted setting, for code outside the D-Bus interface.
     /// How this conversation's notifications behave.
+    /// For its notification: row id, unread count, whether it's a room, peer.
+    pub fn notification_info(&self) -> (i64, u32, bool, String) {
+        (
+            self.row.id,
+            self.row.unread,
+            self.is_room(),
+            self.row.peer.clone(),
+        )
+    }
+
     pub fn notification_style(&self) -> crate::notify::Style {
         crate::notify::Style {
             muted: self.row.muted == "always",
@@ -2403,6 +2428,11 @@ impl ConversationObject {
         let Some(peer) = self.peer_jid() else {
             return Ok(());
         };
+        // Our other devices learn it's read, whatever receipts say.
+        {
+            let (session, peer, room) = (self.session.clone(), peer.clone(), self.is_room());
+            tokio::spawn(async move { crate::readsync::publish(&session, &peer, room).await });
+        }
         if self.is_room() || !self.sends_receipts() || !self.shares_presence().await {
             return Ok(());
         }

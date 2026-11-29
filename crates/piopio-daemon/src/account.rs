@@ -41,6 +41,8 @@ impl State {
 
 enum Control {
     SetEnabled(bool),
+    /// After waking from suspend: reconnect unless the server still answers.
+    CheckAlive,
     NewPassword(String),
     Shutdown(oneshot::Sender<()>),
 }
@@ -447,6 +449,11 @@ pub struct Account {
 }
 
 impl Account {
+    /// After waking from suspend: reconnects at once if the connection died.
+    pub fn check_alive(&self) {
+        let _ = self.control.send(Control::CheckAlive);
+    }
+
     /// Exports the account's objects and starts connecting if it is enabled.
     pub async fn start(
         bus: &zbus::Connection,
@@ -564,6 +571,33 @@ async fn supervise(
             Control::NewPassword(new) => {
                 password = new;
                 if let Some(c) = connection.take() {
+                    c.stop().await;
+                    connection = Some(session::connect(
+                        &session,
+                        iface.clone(),
+                        password.clone(),
+                        server.clone(),
+                    ));
+                }
+            }
+            Control::CheckAlive => {
+                if connection.is_none() || !*session.online.borrow() {
+                    continue;
+                }
+                let domain = tokio_xmpp::jid::Jid::from(tokio_xmpp::jid::BareJid::from_parts(
+                    None,
+                    session.jid.domain(),
+                ));
+                let ping =
+                    tokio_xmpp::parsers::iq::Iq::from_get("", tokio_xmpp::parsers::ping::Ping)
+                        .with_to(domain);
+                let alive = matches!(
+                    tokio::time::timeout(std::time::Duration::from_secs(10), session.iq(ping))
+                        .await,
+                    Ok(Ok(_))
+                );
+                if !alive && let Some(c) = connection.take() {
+                    tracing::info!(jid = %session.jid, "no answer after waking up; reconnecting");
                     c.stop().await;
                     connection = Some(session::connect(
                         &session,

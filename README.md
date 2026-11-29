@@ -64,7 +64,13 @@ difference, and OMEMO is on from the first message.
   or how many messages are unread), and notifies of
   new messages in every conversation but the one you're reading (group
   chats: all messages or only mentions, as each chooses; new ones start at
-  mentions), withdrawn once read anywhere. A conversation can override
+  mentions). Each conversation has one notification: the message, or "N
+  new messages" and the last few. It shrinks as messages are read on your
+  other devices and goes once all are (read positions are shared between
+  your own devices with XEP-0490, whatever your read receipts; your own
+  replies from elsewhere count too). Catching up after being offline gives
+  one alert per conversation, not one per message. After waking from
+  suspend, connections are checked at once. A conversation can override
   Do Not Disturb, including feedbackd's Quiet and Silent modes on phones.
 - **Window:** a conversation list after Dino's (pictures, times that follow
   the desktop's 12/24-hour setting, pinned and muted marks, typing,

@@ -13,22 +13,28 @@ use std::time::Duration;
 use common::{TestDaemon, test_server, text, wait_for};
 use zbus::zvariant::OwnedValue;
 
+/// What the notification portal was asked: every body shown, and what's
+/// showing now (by id).
 #[derive(Clone, Default)]
 struct Portal {
     shown: Arc<Mutex<Vec<String>>>,
+    now: Arc<Mutex<HashMap<String, String>>>,
 }
 
 #[zbus::interface(name = "org.freedesktop.portal.Notification")]
 impl Portal {
-    fn add_notification(&self, _id: String, notification: HashMap<String, OwnedValue>) {
+    fn add_notification(&self, id: String, notification: HashMap<String, OwnedValue>) {
         let body = notification
             .get("body")
             .and_then(|v| String::try_from(v.clone()).ok())
             .unwrap_or_default();
-        self.shown.lock().unwrap().push(body);
+        self.shown.lock().unwrap().push(body.clone());
+        self.now.lock().unwrap().insert(id, body);
     }
 
-    fn remove_notification(&self, _id: String) {}
+    fn remove_notification(&self, id: String) {
+        self.now.lock().unwrap().remove(&id);
+    }
 
     #[zbus(property)]
     fn version(&self) -> u32 {
@@ -37,8 +43,27 @@ impl Portal {
 }
 
 impl Portal {
-    fn has(&self, body: &str) -> bool {
-        self.shown.lock().unwrap().iter().any(|b| b == body)
+    /// Whether any notification shown mentioned `text`.
+    fn has(&self, text: &str) -> bool {
+        self.shown.lock().unwrap().iter().any(|b| b.contains(text))
+    }
+
+    /// What's showing now.
+    fn showing(&self) -> Vec<String> {
+        self.now.lock().unwrap().values().cloned().collect()
+    }
+
+    /// Serves it on `connection`'s bus.
+    async fn serve(&self, connection: &zbus::Connection) {
+        connection
+            .object_server()
+            .at("/org/freedesktop/portal/desktop", self.clone())
+            .await
+            .unwrap();
+        connection
+            .request_name("org.freedesktop.portal.Desktop")
+            .await
+            .unwrap();
     }
 }
 
@@ -209,5 +234,82 @@ async fn background_apps_status() {
     wait_for(20, "the status after reading", || async {
         (portal.last().as_deref() == Some("Connected")).then_some(())
     })
+    .await;
+}
+
+/// Talking on one device: the other (here, a phone) shows one notification
+/// for the conversation, not one per message, and drops it as soon as the
+/// conversation is read on the first, receipts or not.
+#[tokio::test]
+async fn one_notification_per_conversation_read_elsewhere() {
+    if test_server().is_none() {
+        eprintln!("PIOPIO_TEST_SERVER not set; skipping");
+        return;
+    }
+    let phone = TestDaemon::start().await.unwrap();
+    let computer = TestDaemon::start().await.unwrap();
+    let friend = TestDaemon::start().await.unwrap();
+    let portal = Portal::default();
+    portal.serve(&phone.connection).await;
+    let (phone_path, _) = phone.add_local("xena").await;
+    let (computer_path, _) = computer.add_local("xena").await;
+    let (_, friend_account) = friend.add_local("yuri").await;
+    let chat = friend
+        .conversation(friend_account.start_chat("xena@localhost").await.unwrap())
+        .await;
+    chat.set_encryption_wanted(false).await.unwrap();
+
+    for text in ["Hi", "Are you around?", "Call me"] {
+        chat.send(text, HashMap::new()).await.unwrap();
+    }
+    wait_for(30, "one notification holding all three", || async {
+        let now = portal.showing();
+        (now.len() == 1 && now[0].starts_with("3 new messages") && now[0].contains("Call me"))
+            .then_some(())
+    })
+    .await;
+    // The three never showed as three notifications of their own.
+    assert!(!portal.shown.lock().unwrap().iter().any(|b| b == "Hi"));
+
+    // Read on the computer (receipts off: nothing goes to the friend).
+    let computer_chat = wait_for(20, "the computer's conversation", || async {
+        computer
+            .conversation_with(&computer_path, "yuri@localhost")
+            .await
+    })
+    .await;
+    let computer_chat = computer.conversation(computer_chat).await;
+    computer_chat.set_send_receipts("off").await.unwrap();
+    wait_for(20, "the computer to have the messages", || async {
+        let m = computer_chat.get_messages("", 10).await.ok()?;
+        (m.len() >= 3).then_some(())
+    })
+    .await;
+    computer_chat.mark_read().await.unwrap();
+    wait_for(20, "the phone's notification to go", || async {
+        portal.showing().is_empty().then_some(())
+    })
+    .await;
+    let phone_chat = phone
+        .conversation_with(&phone_path, "yuri@localhost")
+        .await
+        .unwrap();
+    assert_eq!(
+        phone.conversation(phone_chat).await.unread().await.unwrap(),
+        0
+    );
+
+    // A reply sent from the computer reads what came before it, too.
+    chat.send("Hello?", HashMap::new()).await.unwrap();
+    wait_for(30, "a notification for the new message", || async {
+        portal.showing().iter().any(|b| b == "Hello?").then_some(())
+    })
+    .await;
+    computer_chat.send("Here!", HashMap::new()).await.unwrap();
+    wait_for(
+        20,
+        "the phone's notification to go after the reply",
+        || async { portal.showing().is_empty().then_some(()) },
+    )
     .await;
 }

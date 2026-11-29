@@ -43,6 +43,13 @@ impl Accounts {
         Ok(())
     }
 
+    /// After waking from suspend: every account checks its connection.
+    pub fn check_alive(&self) {
+        for account in self.by_jid.values() {
+            account.check_alive();
+        }
+    }
+
     /// Every account's object path.
     pub fn paths(&self) -> Vec<OwnedObjectPath> {
         self.by_jid.values().map(|a| a.path.clone()).collect()

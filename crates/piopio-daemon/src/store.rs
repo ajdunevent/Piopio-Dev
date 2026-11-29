@@ -889,6 +889,34 @@ impl Store {
         .await
     }
 
+    /// How many incoming messages came after the message `id` (a row id).
+    pub async fn incoming_after(&self, conversation: i64, id: i64) -> anyhow::Result<u32> {
+        self.with(move |db| {
+            Ok(db.query_row(
+                "SELECT COUNT(*) FROM messages WHERE conversation_id = ?1 AND id > ?2
+                 AND outgoing = 0 AND retracted = 0",
+                params![conversation, id],
+                |r| r.get::<_, i64>(0),
+            )? as u32)
+        })
+        .await
+    }
+
+    /// Whether the account has a conversation with `peer`.
+    pub async fn conversation_exists(&self, account: i64, peer: String) -> anyhow::Result<bool> {
+        self.with(move |db| {
+            Ok(db
+                .query_row(
+                    "SELECT 1 FROM conversations WHERE account_id = ?1 AND peer = ?2",
+                    params![account, peer],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some())
+        })
+        .await
+    }
+
     /// Finds a message of a conversation by the id others refer to it with:
     /// its origin/message id or its archive id.
     pub async fn find_message(
