@@ -494,10 +494,10 @@ async fn handle(
     }
 
     // Receipts and markers about our own outgoing messages.
-    if let Ok(Some(received)) = message.extract_payload::<receipts::Received>() {
-        if !outgoing {
-            mark(session, &peer, &received.id, state::RECEIVED).await;
-        }
+    if let Ok(Some(received)) = message.extract_payload::<receipts::Received>()
+        && !outgoing
+    {
+        mark(session, &peer, &received.id, state::RECEIVED).await;
     }
     if let Ok(Some(displayed)) = message.extract_payload::<Displayed>() {
         if outgoing {
@@ -751,12 +751,14 @@ async fn handle(
         let _ = session.store.set_mam_last_id(session.account_id, id).await;
     }
 
-    if source == Source::Live && !outgoing && wants_receipt {
-        if let (Some(to), Some(id)) = (message.from.clone(), message.id.clone()) {
-            let receipt = Message::new_with_type(MessageType::Chat, Some(to))
-                .with_payload(receipts::Received { id: id.0 });
-            session.send(receipt).await;
-        }
+    if source == Source::Live
+        && !outgoing
+        && wants_receipt
+        && let (Some(to), Some(id)) = (message.from.clone(), message.id.clone())
+    {
+        let receipt = Message::new_with_type(MessageType::Chat, Some(to))
+            .with_payload(receipts::Received { id: id.0 });
+        session.send(receipt).await;
     }
 
     let first_sync = source == (Source::Archive { first_sync: true });
