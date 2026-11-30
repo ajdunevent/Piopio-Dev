@@ -29,6 +29,23 @@ build-options:
   env:
     CARGO_HOME: /run/build/piopio/cargo
 modules:
+  # Spellchecking in the message box. GtkSourceView and Enchant (with the
+  # Hunspell dictionaries) come with the runtime; libspelling doesn't.
+  - name: libspelling
+    buildsystem: meson
+    config-opts:
+      - -Ddocs=false
+      - -Dintrospection=disabled
+      - -Dvapi=false
+      - -Dsysprof=false
+    cleanup:
+      - /include
+      - /lib/pkgconfig
+    sources:
+      - type: git
+        url: https://gitlab.gnome.org/GNOME/libspelling.git
+        tag: 0.4.11
+        commit: 9e5d5ce2d3519551ac8a5430332e823e71bbc4ce
   - name: piopio
     buildsystem: simple
     build-options:

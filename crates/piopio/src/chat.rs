@@ -2193,13 +2193,31 @@ struct Composer {
     widget: gtk::Widget,
     view: gtk::TextView,
     placeholder: gtk::Label,
+    /// Underlines misspelt words and offers corrections in the context
+    /// menu. Kept here so it lives as long as the box.
+    _spelling: libspelling::TextBufferAdapter,
 }
 
 impl Composer {
     const MAX_HEIGHT: i32 = 180;
 
     fn new() -> Self {
-        let view = gtk::TextView::builder()
+        // A GtkSourceView buffer only because libspelling needs one: no
+        // syntax highlighting, and no style scheme so the box keeps the
+        // app's own colours.
+        let buffer = sourceview5::Buffer::builder()
+            .highlight_syntax(false)
+            .highlight_matching_brackets(false)
+            .build();
+        sourceview5::prelude::BufferExt::set_style_scheme(
+            &buffer,
+            None::<&sourceview5::StyleScheme>,
+        );
+        let spelling =
+            libspelling::TextBufferAdapter::new(&buffer, &libspelling::Checker::default());
+        spelling.set_enabled(true);
+        let view = sourceview5::View::builder()
+            .buffer(&buffer)
             .wrap_mode(gtk::WrapMode::WordChar)
             .accepts_tab(false)
             .input_hints(gtk::InputHints::SPELLCHECK | gtk::InputHints::EMOJI)
@@ -2208,7 +2226,10 @@ impl Composer {
             .left_margin(10)
             .right_margin(10)
             .css_classes(["composer-text"])
+            .extra_menu(&spelling.menu_model())
             .build();
+        view.insert_action_group("spelling", Some(&spelling));
+        let view: gtk::TextView = view.upcast();
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::External)
@@ -2237,6 +2258,7 @@ impl Composer {
             widget: overlay.upcast(),
             view,
             placeholder,
+            _spelling: spelling,
         };
         let placeholder = composer.placeholder.clone();
         // No scrollbar until the text outgrows the box: even unused, it

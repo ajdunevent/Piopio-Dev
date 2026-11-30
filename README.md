@@ -121,7 +121,7 @@ For quick work outside Flatpak:
 
 ```sh
 cargo build -p piopio-daemon
-cargo run -p piopio --no-default-features   # GTK 4.12+ and libadwaita 1.4+
+cargo run -p piopio --no-default-features   # GTK 4.12+, libadwaita 1.4+, GtkSourceView 5, libspelling
 cargo test -p piopio-daemon -p piopio-dbus  # needs dbus-daemon
 
 # End-to-end tests against a throwaway local Prosody (needs prosody installed):

@@ -60,7 +60,12 @@ fn main() -> glib::ExitCode {
         }
     };
 
-    app.connect_startup(|_| crate::timefmt::init());
+    app.connect_startup(|_| {
+        crate::timefmt::init();
+        // Spellchecking in the message box.
+        sourceview5::init();
+        libspelling::init();
+    });
 
     app.connect_activate({
         let ensure = ensure.clone();

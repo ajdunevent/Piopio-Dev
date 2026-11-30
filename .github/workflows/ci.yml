@@ -80,7 +80,8 @@ jobs:
           # after two minutes and try again.
           for i in 1 2 3; do timeout 120 sudo apt-get update && break; sleep 5; done
           sudo apt-get install -y libadwaita-1-dev libgtk-4-dev libgstreamer1.0-dev \
-            libgstreamer-plugins-bad1.0-dev libgstreamer-plugins-base1.0-dev
+            libgstreamer-plugins-bad1.0-dev libgstreamer-plugins-base1.0-dev \
+            libgtksourceview-5-dev libspelling-1-dev
       - run: cargo clippy --locked -p piopio --no-default-features --all-targets -- -D warnings
       - run: cargo test --locked -p piopio --no-default-features
 
@@ -144,8 +145,17 @@ jobs:
           flatpak run --share=network --filesystem="$PWD" \
             --env=PATH=/usr/bin:/usr/lib/sdk/rust-stable/bin \
             --env=CARGO_TARGET_DIR=/tmp/target \
-            --command=sh org.gnome.Sdk//51 -c \
-            "cd '$PWD' && cargo clippy --locked -p piopio --all-targets -- -D warnings"
+            --command=sh org.gnome.Sdk//51 -c "
+              set -e
+              # The SDK may not have libspelling, which the app bundles.
+              if ! pkg-config --exists libspelling-1; then
+                git clone -q --depth 1 --branch 0.4.11 https://gitlab.gnome.org/GNOME/libspelling.git /tmp/spelling
+                meson setup /tmp/spelling/build /tmp/spelling --prefix=/tmp/spell \\
+                  -Ddocs=false -Dintrospection=disabled -Dvapi=false -Dsysprof=false
+                ninja -C /tmp/spelling/build install > /dev/null
+                export PKG_CONFIG_PATH=\$(echo /tmp/spell/lib*/pkgconfig /tmp/spell/lib/*/pkgconfig | tr ' ' :)
+              fi
+              cd '$PWD' && cargo clippy --locked -p piopio --all-targets -- -D warnings"
       # Which call elements the GNOME runtime has (information for now).
       - name: GStreamer WebRTC in the runtime
         continue-on-error: true
