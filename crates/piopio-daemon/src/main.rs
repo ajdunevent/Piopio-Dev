@@ -132,6 +132,7 @@ async fn main() -> anyhow::Result<()> {
         .await?;
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
+        commit = env!("PIOPIO_COMMIT"),
         "{DAEMON_BUS_NAME} is running"
     );
 

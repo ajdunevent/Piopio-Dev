@@ -671,6 +671,7 @@ where
         .old_omemo_sessions_v(version, shared.account_id, jid.to_string(), device)
         .await
         .ok()?;
+    let tried = old.len();
     for (id, json) in old {
         let Ok(mut session) = serde_json::from_str::<S>(&json) else {
             continue;
@@ -685,6 +686,7 @@ where
             return Some((session, out));
         }
     }
+    tracing::info!(%jid, device, version, tried, "no older OMEMO session could read it either");
     None
 }
 
