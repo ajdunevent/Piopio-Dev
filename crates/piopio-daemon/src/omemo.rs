@@ -652,6 +652,53 @@ async fn save_session(shared: &Shared, jid: &BareJid, device: u32, s: &omemo::Se
     }
 }
 
+/// Tries the sessions put aside for `jid`'s `device` (OMEMO `version`),
+/// newest first. The first one `attempt` succeeds with becomes the current
+/// session again (the caller saves it) and the current one is put aside:
+/// the device is evidently still using the old one.
+pub(crate) async fn try_old_sessions<S, T, E>(
+    shared: &Shared,
+    version: u8,
+    jid: &BareJid,
+    device: u32,
+    mut attempt: impl FnMut(&mut S) -> Result<T, E>,
+) -> Option<(S, T)>
+where
+    S: serde::de::DeserializeOwned,
+{
+    let old = shared
+        .store
+        .old_omemo_sessions_v(version, shared.account_id, jid.to_string(), device)
+        .await
+        .ok()?;
+    for (id, json) in old {
+        let Ok(mut session) = serde_json::from_str::<S>(&json) else {
+            continue;
+        };
+        if let Ok(out) = attempt(&mut session) {
+            tracing::info!(%jid, device, version, "read a message with an older OMEMO session");
+            let _ = shared
+                .store
+                .archive_omemo_session_v(version, shared.account_id, jid.to_string(), device)
+                .await;
+            let _ = shared.store.delete_old_omemo_session(id).await;
+            return Some((session, out));
+        }
+    }
+    None
+}
+
+/// Puts the current session with `jid`'s `device` aside, for a new one.
+pub(crate) async fn archive_session(shared: &Shared, version: u8, jid: &BareJid, device: u32) {
+    if let Err(e) = shared
+        .store
+        .archive_omemo_session_v(version, shared.account_id, jid.to_string(), device)
+        .await
+    {
+        tracing::error!("putting an OMEMO session aside: {e:#}");
+    }
+}
+
 // --- sending ---------------------------------------------------------------
 
 /// Decides how to send `body` to `peer`, and encrypts it if OMEMO is used.
@@ -901,10 +948,9 @@ pub async fn repair(shared: &Session, jid: &BareJid, device: u32) {
     }
     let encrypted = {
         let _sessions = shared.omemo.sessions.lock().await;
-        let _ = shared
-            .store
-            .delete_omemo_session_v(1, shared.account_id, jid.to_string(), device)
-            .await;
+        // Aside rather than deleted: the device may go on using it until
+        // it hears of the new one.
+        archive_session(shared, 1, jid, device).await;
         let Some(mut session) = session_for(shared, jid, device).await else {
             tracing::info!(%jid, device, "can't rebuild the OMEMO session: no usable bundle");
             return;
@@ -965,6 +1011,7 @@ pub async fn decrypt(shared: &Session, sender: &BareJid, encrypted: &Encrypted) 
         return Decrypted::Failed("the message was not encrypted for this device".into());
     };
     let existing = load_session(shared, sender, device).await;
+    let had_session = existing.is_some();
     let result = if key.prekey {
         let kex = match omemo::parse_key_exchange(&key.data) {
             Ok(k) => k,
@@ -975,15 +1022,55 @@ pub async fn decrypt(shared: &Session, sender: &BareJid, encrypted: &Encrypted) 
             Some(mut s) if s.base_key == kex.base_key => {
                 kex.decrypt_with(&mut s).map(|plain| (s, plain, false))
             }
-            _ => match with_own(shared, |own| kex.accept(own)).await {
-                Ok(r) => r.map(|(s, plain)| (s, plain, true)),
-                Err(e) => return Decrypted::Failed(format!("{e:#}")),
-            },
+            _ => {
+                let repeat =
+                    try_old_sessions(shared, 1, sender, device, |s: &mut omemo::Session| {
+                        if s.base_key == kex.base_key {
+                            kex.decrypt_with(s)
+                        } else {
+                            Err(omemo::Error::UnknownPreKey)
+                        }
+                    })
+                    .await;
+                match repeat {
+                    // A repeat of the key exchange of a session put aside.
+                    Some((s, plain)) => Ok((s, plain, false)),
+                    // A new session: the current one goes aside.
+                    None => match with_own(shared, |own| kex.accept(own)).await {
+                        Ok(Ok((s, plain))) => {
+                            if had_session {
+                                archive_session(shared, 1, sender, device).await;
+                            }
+                            Ok((s, plain, true))
+                        }
+                        Ok(Err(e)) => Err(e),
+                        Err(e) => return Decrypted::Failed(format!("{e:#}")),
+                    },
+                }
+            }
         }
     } else {
-        match existing {
+        let current = match existing {
             Some(mut s) => s.decrypt(&key.data).map(|plain| (s, plain, false)),
-            None => return Decrypted::Failed("no OMEMO session with the sending device".into()),
+            None => Err(omemo::Error::MessageKey),
+        };
+        match current {
+            Ok(r) => Ok(r),
+            Err(e) => {
+                let old = try_old_sessions(shared, 1, sender, device, |s: &mut omemo::Session| {
+                    s.decrypt(&key.data)
+                })
+                .await;
+                match old {
+                    Some((s, plain)) => Ok((s, plain, false)),
+                    None if !had_session => {
+                        return Decrypted::Failed(
+                            "no OMEMO session with the sending device".into(),
+                        );
+                    }
+                    None => Err(e),
+                }
+            }
         }
     };
     let (session, key_material, used_pre_key) = match result {

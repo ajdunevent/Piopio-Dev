@@ -182,7 +182,26 @@ const SCHEMA: &[&str] = &[
     ALTER TABLE conversations ADD COLUMN notification_sound TEXT NOT NULL DEFAULT 'default';
     ALTER TABLE conversations ADD COLUMN override_quiet INTEGER NOT NULL DEFAULT 0;
     "#,
+    // Version 11: OMEMO sessions put aside when a newer one replaced them.
+    // A device may still be sending on one of them for a while (until it
+    // hears of the new one), so they are tried before giving up on a
+    // message. What libsignal does too.
+    r#"
+    CREATE TABLE omemo_old_sessions (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        version    INTEGER NOT NULL,
+        account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        jid        TEXT NOT NULL,
+        device_id  INTEGER NOT NULL,
+        state      TEXT NOT NULL
+    );
+    CREATE INDEX omemo_old_sessions_device
+        ON omemo_old_sessions (version, account_id, jid, device_id);
+    "#,
 ];
+
+/// How many replaced sessions are kept per device.
+const OLD_SESSIONS_KEPT: i64 = 10;
 
 /// Where a message stands. Outgoing: pending → sent → received → displayed,
 /// or failed. Incoming messages are `received` until the user has seen them.
@@ -1317,8 +1336,9 @@ impl Store {
         .await
     }
 
-    /// Forgets the session with a device (to start a fresh one).
-    pub async fn delete_omemo_session_v(
+    /// Puts the current session with a device aside (see schema 11): it
+    /// stops being used for sending, but can still read messages.
+    pub async fn archive_omemo_session_v(
         &self,
         version: u8,
         account: i64,
@@ -1327,13 +1347,63 @@ impl Store {
     ) -> anyhow::Result<()> {
         let table = omemo_table(version, "sessions");
         self.with(move |db| {
-            db.execute(
+            let tx = db.transaction()?;
+            tx.execute(
+                &format!(
+                    "INSERT INTO omemo_old_sessions (version, account_id, jid, device_id, state)
+                     SELECT ?1, account_id, jid, device_id, state FROM {table}
+                     WHERE account_id = ?2 AND jid = ?3 AND device_id = ?4"
+                ),
+                params![version, account, jid, device_id],
+            )?;
+            tx.execute(
                 &format!(
                     "DELETE FROM {table} WHERE account_id = ?1 AND jid = ?2 AND device_id = ?3"
                 ),
                 params![account, jid, device_id],
             )?;
-            Ok(())
+            tx.execute(
+                "DELETE FROM omemo_old_sessions
+                 WHERE version = ?1 AND account_id = ?2 AND jid = ?3 AND device_id = ?4
+                   AND id NOT IN (SELECT id FROM omemo_old_sessions
+                                  WHERE version = ?1 AND account_id = ?2 AND jid = ?3
+                                    AND device_id = ?4
+                                  ORDER BY id DESC LIMIT ?5)",
+                params![version, account, jid, device_id, OLD_SESSIONS_KEPT],
+            )?;
+            tx.commit()
+        })
+        .await
+    }
+
+    /// The sessions put aside for a device, newest first: (id, state).
+    pub async fn old_omemo_sessions_v(
+        &self,
+        version: u8,
+        account: i64,
+        jid: String,
+        device_id: u32,
+    ) -> anyhow::Result<Vec<(i64, String)>> {
+        self.with(move |db| {
+            let mut q = db.prepare(
+                "SELECT id, state FROM omemo_old_sessions
+                 WHERE version = ?1 AND account_id = ?2 AND jid = ?3 AND device_id = ?4
+                 ORDER BY id DESC",
+            )?;
+            let rows = q
+                .query_map(params![version, account, jid, device_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+    }
+
+    pub async fn delete_old_omemo_session(&self, id: i64) -> anyhow::Result<()> {
+        self.with(move |db| {
+            db.execute("DELETE FROM omemo_old_sessions WHERE id = ?1", params![id])
+                .map(drop)
         })
         .await
     }

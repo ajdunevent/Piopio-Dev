@@ -357,3 +357,134 @@ async fn broken_session_repairs_itself() {
     let fixed = abe_got("four").await;
     assert_ne!(text(&fixed, "encryption"), "omemo-failed");
 }
+
+/// Two sessions between the same devices (here: Bea's data rolled back to
+/// before her first, so she starts a second one): Cal switches to the new
+/// one, and a message Bea still sends on the old one must read anyway.
+#[tokio::test]
+async fn replaced_session_still_reads() {
+    if test_server().is_none() {
+        eprintln!("PIOPIO_TEST_SERVER not set; skipping");
+        return;
+    }
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    fn restore(snapshot: &std::path::Path, data: &std::path::Path) {
+        for entry in std::fs::read_dir(data).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                std::fs::remove_dir_all(path).unwrap();
+            } else {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        copy(snapshot, data);
+    }
+    async fn restart(data: std::sync::Arc<tempfile::TempDir>) -> (TestDaemon, String) {
+        let bea = TestDaemon::start_with(data).await.unwrap();
+        let accounts = bea.daemon().await.list_accounts().await.unwrap();
+        wait_until_connected(&bea.account(accounts[0].clone()).await).await;
+        let path = accounts[0].to_string();
+        (bea, path)
+    }
+    async fn bea_chat(bea: &TestDaemon) -> piopio_dbus::ConversationProxy<'static> {
+        let accounts = bea.daemon().await.list_accounts().await.unwrap();
+        let account = bea.account(accounts[0].clone()).await;
+        let path = match bea.conversations(&accounts[0]).await.first() {
+            Some(p) => p.clone(),
+            None => account.start_chat("cal@localhost").await.unwrap(),
+        };
+        let chat = bea.conversation(path).await;
+        wait_for(20, "Bea's conversation to be encrypted", || async {
+            (chat.encryption().await.unwrap() != "none").then_some(())
+        })
+        .await;
+        chat
+    }
+
+    let bea = TestDaemon::start().await.unwrap();
+    let cal = TestDaemon::start().await.unwrap();
+    let (bea_path, _) = bea.add_local("bea").await;
+    let (cal_path, cal_account) = cal.add_local("cal").await;
+    bea.wait_published(&bea_path).await;
+    cal.wait_published(&cal_path).await;
+    let cal_got = |body: &'static str| {
+        let (cal, cal_path) = (&cal, cal_path.clone());
+        async move {
+            wait_for(30, "Cal's copy of the message", || async {
+                let c = cal.conversation_with(&cal_path, "bea@localhost").await?;
+                let m = cal.conversation(c).await.get_messages("", 50).await.ok()?;
+                m.into_iter().find(|m| {
+                    text(m, "body") == body
+                        || (text(m, "encryption") == "omemo-failed" && body == "?")
+                })
+            })
+            .await
+        }
+    };
+
+    // Bea before any session with Cal.
+    let data = bea.data.clone();
+    bea.daemon().await.quit().await.unwrap();
+    drop(bea);
+    let before = tempfile::tempdir().unwrap();
+    copy(data.path(), before.path());
+
+    // The first session: Bea writes, Cal answers.
+    let (bea, _) = restart(data.clone()).await;
+    let chat = bea_chat(&bea).await;
+    chat.send("one", HashMap::new()).await.unwrap();
+    cal_got("one").await;
+    let cal_chat = cal
+        .conversation(cal_account.start_chat("bea@localhost").await.unwrap())
+        .await;
+    cal_chat.send("hi", HashMap::new()).await.unwrap();
+    wait_for(30, "Bea's copy of Cal's answer", || async {
+        let m = chat.get_messages("", 30).await.ok()?;
+        m.into_iter().find(|m| text(m, "body") == "hi").map(|_| ())
+    })
+    .await;
+    bea.daemon().await.quit().await.unwrap();
+    drop((chat, bea));
+    let first = tempfile::tempdir().unwrap();
+    copy(data.path(), first.path());
+
+    // A second session: Bea as she was before the first one.
+    restore(before.path(), data.path());
+    let (bea, _) = restart(data.clone()).await;
+    let chat = bea_chat(&bea).await;
+    chat.send("two", HashMap::new()).await.unwrap();
+    cal_got("two").await;
+    bea.daemon().await.quit().await.unwrap();
+    drop((chat, bea));
+
+    // Back to the first session, which Cal has replaced by now.
+    restore(first.path(), data.path());
+    let (bea, _) = restart(data.clone()).await;
+    let chat = bea_chat(&bea).await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    chat.send("three", HashMap::new()).await.unwrap();
+    let got = wait_for(30, "Cal's copy of the third message", || async {
+        let c = cal.conversation_with(&cal_path, "bea@localhost").await?;
+        let m = cal.conversation(c).await.get_messages("", 50).await.ok()?;
+        m.into_iter()
+            .rev()
+            .find(|m| text(m, "body") == "three" || text(m, "encryption") == "omemo-failed")
+    })
+    .await;
+    assert_eq!(
+        text(&got, "body"),
+        "three",
+        "read with the replaced session"
+    );
+}

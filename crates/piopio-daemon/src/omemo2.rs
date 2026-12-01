@@ -634,10 +634,7 @@ pub async fn repair(shared: &Session, jid: &BareJid, device: u32) {
     }
     let encrypted = {
         let _sessions = shared.omemo.sessions.lock().await;
-        let _ = shared
-            .store
-            .delete_omemo_session_v(2, shared.account_id, jid.to_string(), device)
-            .await;
+        crate::omemo::archive_session(shared, 2, jid, device).await;
         let Some(mut session) = session_for(shared, jid, device).await else {
             tracing::info!(%jid, device, "can't rebuild the OMEMO 2 session: no usable bundle");
             return;
@@ -719,6 +716,7 @@ pub async fn decrypt(
     };
     let kex = matches!(key.attr("kex"), Some("true" | "1"));
     let existing = load_session(shared, sender, device).await;
+    let had_session = existing.is_some();
     let result = if kex {
         let exchange = match v2::parse_key_exchange(&data) {
             Ok(k) => k,
@@ -728,15 +726,60 @@ pub async fn decrypt(
             Some(mut s) if s.base_key == exchange.base_key => {
                 exchange.decrypt_with(&mut s).map(|p| (s, p, false))
             }
-            _ => match with_own2(shared, |own| exchange.accept(own)).await {
-                Ok(r) => r.map(|(s, p)| (s, p, true)),
-                Err(e) => return fail(&format!("{e:#}")),
-            },
+            _ => {
+                let repeat = crate::omemo::try_old_sessions(
+                    shared,
+                    2,
+                    sender,
+                    device,
+                    |s: &mut v2::Session| {
+                        if s.base_key == exchange.base_key {
+                            exchange.decrypt_with(s)
+                        } else {
+                            Err(piopio_omemo::Error::UnknownPreKey)
+                        }
+                    },
+                )
+                .await;
+                match repeat {
+                    Some((s, p)) => Ok((s, p, false)),
+                    None => match with_own2(shared, |own| exchange.accept(own)).await {
+                        Ok(Ok((s, p))) => {
+                            if had_session {
+                                crate::omemo::archive_session(shared, 2, sender, device).await;
+                            }
+                            Ok((s, p, true))
+                        }
+                        Ok(Err(e)) => Err(e),
+                        Err(e) => return fail(&format!("{e:#}")),
+                    },
+                }
+            }
         }
     } else {
-        match existing {
+        let current = match existing {
             Some(mut s) => s.decrypt(&data).map(|p| (s, p, false)),
-            None => return fail("no OMEMO 2 session with the sending device"),
+            None => Err(piopio_omemo::Error::MessageKey),
+        };
+        match current {
+            Ok(r) => Ok(r),
+            Err(e) => {
+                let old = crate::omemo::try_old_sessions(
+                    shared,
+                    2,
+                    sender,
+                    device,
+                    |s: &mut v2::Session| s.decrypt(&data),
+                )
+                .await;
+                match old {
+                    Some((s, p)) => Ok((s, p, false)),
+                    None if !had_session => {
+                        return fail("no OMEMO 2 session with the sending device");
+                    }
+                    None => Err(e),
+                }
+            }
         }
     };
     let (session, key_material, used_pre_key) = match result {
