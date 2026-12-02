@@ -418,7 +418,12 @@ impl Session {
         }
         if self.receiving_ratchet != Some(ratchet) || self.receiving_chain.is_none() {
             if self.receiving_chain.is_some() {
-                self.skip_until(previous)?;
+                // Keep keys for the previous chain's undelivered messages.
+                // libsignal (Conversations, Dino, …) sends the index of its
+                // last message there rather than the count, one less than
+                // what we've received when nothing is missing: that, or any
+                // number below it, just means there's nothing to keep.
+                self.skip_until(previous.max(self.received))?;
             }
             self.receiving_ratchet = Some(ratchet);
             let (root, chain) = kdf_rk(&self.root, &self.sending_ratchet.dh(&ratchet));
@@ -518,6 +523,58 @@ mod tests {
         assert_eq!(b.decrypt(&m2.data).unwrap(), b"two");
         assert_eq!(b.decrypt(&m1.data).unwrap(), b"one");
         assert!(b.decrypt(&m1.data).is_err(), "no replays");
+    }
+
+    /// A session both sides have used.
+    fn pair() -> (Session, Session) {
+        let alice = OwnKeys::new(1, KeyPair::generate());
+        let mut bob = OwnKeys::new(2, KeyPair::generate());
+        let mut a = initiate(&alice, &bob.bundle()).unwrap();
+        let first = a.encrypt(b"hello");
+        let (mut b, _) = parse_key_exchange(&first.data)
+            .unwrap()
+            .accept(&mut bob)
+            .unwrap();
+        let reply = b.encrypt(b"hi");
+        a.decrypt(&reply.data).unwrap();
+        (a, b)
+    }
+
+    /// What libsignal does when it next sends after receiving: a new
+    /// ratchet, announcing the index of its last message on the old chain
+    /// (one less than the count).
+    fn ratchet_like_libsignal(s: &mut Session) {
+        let their = s.receiving_ratchet.expect("has received");
+        s.previous_sent = s.sent.saturating_sub(1);
+        s.sent = 0;
+        s.sending_ratchet = KeyPair::generate();
+        let (root, chain) = kdf_rk(&s.root, &s.sending_ratchet.dh(&their));
+        s.root = root;
+        s.sending_chain = Some(chain);
+    }
+
+    #[test]
+    fn previous_counter_as_libsignal_sends_it() {
+        let (mut a, mut b) = pair();
+        // Bob sends two, Alice gets both and answers.
+        for m in [b.encrypt(b"m1"), b.encrypt(b"m2")] {
+            a.decrypt(&m.data).unwrap();
+        }
+        let n = a.encrypt(b"n");
+        b.decrypt(&n.data).unwrap();
+        // Bob's next message starts a new chain, saying "1" for the old one.
+        b.sending_chain = None;
+        ratchet_like_libsignal(&mut b);
+        let next = b.encrypt(b"after the turn");
+        assert_eq!(a.decrypt(&next.data).unwrap(), b"after the turn");
+        // And again, with a message of the old chain still undelivered.
+        let late = a.encrypt(b"late");
+        let n2 = a.encrypt(b"n2");
+        b.decrypt(&n2.data).unwrap();
+        b.decrypt(&late.data).unwrap();
+        ratchet_like_libsignal(&mut b);
+        let again = b.encrypt(b"again");
+        assert_eq!(a.decrypt(&again.data).unwrap(), b"again");
     }
 
     #[test]
