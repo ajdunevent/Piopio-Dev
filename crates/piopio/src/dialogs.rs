@@ -501,7 +501,20 @@ pub fn accounts(window: &Rc<Window>) {
                 }
             });
         }
+        // Shown once the server says it allows it (jabber:iq:register).
+        let password = gtk::Button::builder()
+            .icon_name("dialog-password-symbolic")
+            .tooltip_text("Change Password")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .visible(false)
+            .build();
+        {
+            let (dialog, account) = (dialog.clone(), account.clone());
+            password.connect_clicked(move |_| change_password(&dialog, &account));
+        }
         row.add_suffix(&enabled);
+        row.add_suffix(&password);
         row.add_suffix(&keys);
         row.add_suffix(&remove);
         group.add(&row);
@@ -516,7 +529,12 @@ pub fn accounts(window: &Rc<Window>) {
             .build();
         row.add_prefix(&choose);
         {
-            let (proxy, picture, choose) = (account.proxy.clone(), picture.clone(), choose.clone());
+            let (proxy, picture, choose, password) = (
+                account.proxy.clone(),
+                picture.clone(),
+                choose.clone(),
+                password.clone(),
+            );
             glib::spawn_future_local(async move {
                 let (path, features) = run(async move {
                     (
@@ -531,6 +549,7 @@ pub fn accounts(window: &Rc<Window>) {
                     choose.set_sensitive(false);
                     choose.set_tooltip_text(Some("Your server can’t store a picture"));
                 }
+                password.set_visible(features.iter().any(|f| f == "jabber:iq:register"));
             });
         }
         {
@@ -649,6 +668,59 @@ pub fn accounts(window: &Rc<Window>) {
 }
 
 /// Someone wants to see our presence: ask whether to allow it.
+/// Asks for a new password (twice) and has the server change it.
+fn change_password(parent: &adw::PreferencesDialog, account: &Rc<AccountInfo>) {
+    let new = adw::PasswordEntryRow::builder()
+        .title("New Password")
+        .build();
+    let again = adw::PasswordEntryRow::builder()
+        .title("Confirm Password")
+        .build();
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    list.append(&new);
+    list.append(&again);
+    let alert = adw::AlertDialog::builder()
+        .heading("Change Password")
+        .body(format!(
+            "For {}. Your other devices will ask for the new password the next time they connect.",
+            account.jid
+        ))
+        .extra_child(&list)
+        .build();
+    alert.add_responses(&[("cancel", "_Cancel"), ("change", "C_hange")]);
+    alert.set_response_appearance("change", adw::ResponseAppearance::Suggested);
+    alert.set_default_response(Some("change"));
+    alert.set_response_enabled("change", false);
+    let check = {
+        let (alert, new, again) = (alert.clone(), new.clone(), again.clone());
+        move || {
+            let ok = !new.text().is_empty() && new.text() == again.text();
+            alert.set_response_enabled("change", ok);
+        }
+    };
+    new.connect_changed({
+        let check = check.clone();
+        move |_| check()
+    });
+    again.connect_changed(move |_| check());
+    let (proxy, parent2) = (account.proxy.clone(), parent.clone());
+    alert.connect_response(Some("change"), move |_, _| {
+        let (proxy, parent, password) = (proxy.clone(), parent2.clone(), new.text().to_string());
+        glib::spawn_future_local(async move {
+            let result = run(async move { proxy.change_password(&password).await }).await;
+            let message = match result {
+                Ok(()) => "Password changed".to_owned(),
+                Err(e) => client::explain(&e),
+            };
+            parent.add_toast(adw::Toast::new(&message));
+        });
+    });
+    alert.present(Some(parent));
+}
+
 pub fn subscription_request(window: &Rc<Window>, account: &Rc<AccountInfo>, jid: String) {
     let ask = adw::AlertDialog::new(
         Some("Contact Request"),

@@ -26,6 +26,8 @@ use crate::session::{Session, Shared};
 pub const BLOCKING: &str = "urn:xmpp:blocking";
 pub const CARBONS: &str = "urn:xmpp:carbons:2";
 pub const MAM: &str = "urn:xmpp:mam:2";
+/// In-band registration (XEP-0077), which includes changing the password.
+pub const REGISTER: &str = "jabber:iq:register";
 /// Our marker for a PEP service (an identity, not a feature, on the wire).
 pub const PEP: &str = "pep";
 /// Our marker for an HTTP upload service (XEP-0363) on the server.

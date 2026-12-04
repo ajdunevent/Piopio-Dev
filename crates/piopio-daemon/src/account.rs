@@ -334,6 +334,11 @@ impl AccountObject {
                 "the password is empty".into(),
             ));
         }
+        if !self.session.features.server_has(crate::features::REGISTER) {
+            return Err(zbus::fdo::Error::NotSupported(
+                "your server doesn’t let you change your password from here".into(),
+            ));
+        }
         let user = self
             .session
             .jid

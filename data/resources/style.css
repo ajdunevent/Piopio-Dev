@@ -83,3 +83,10 @@ button.reaction { padding: 0 8px; min-height: 24px; border-radius: 999px; font-s
 
 /* Fingerprints: the fingerprint itself in monospace, not the row's buttons. */
 label.fingerprint, .fingerprint .title { font-family: monospace; }
+
+/* The message menu's options look like menu items, not buttons. */
+popover.message-menu button.menu-item {
+  font-weight: normal;
+  min-height: 32px;
+  padding: 0 12px;
+}

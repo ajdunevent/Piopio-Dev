@@ -1705,7 +1705,9 @@ impl ChatPage {
         outgoing: bool,
         at: Option<(f64, f64)>,
     ) {
-        let popover = gtk::Popover::new();
+        let popover = gtk::Popover::builder()
+            .css_classes(["message-menu"])
+            .build();
         if let Some((x, y)) = at {
             popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
         }
@@ -1768,7 +1770,7 @@ impl ChatPage {
             let text = gtk::Label::builder().label(label).xalign(0.0).build();
             let b = gtk::Button::builder()
                 .child(&text)
-                .css_classes(["flat"])
+                .css_classes(["flat", "menu-item"])
                 .build();
             let (weak, p) = (Rc::downgrade(self), popover.clone());
             b.connect_clicked(move |_| {

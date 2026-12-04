@@ -24,6 +24,7 @@ async fn server_features() {
         "urn:xmpp:mam:2",
         "pep",
         "urn:xmpp:http:upload:0",
+        "jabber:iq:register",
     ] {
         assert!(
             features.iter().any(|f| f == wanted),
@@ -80,4 +81,31 @@ async fn contact_features() {
         f.iter().any(|f| f == "urn:xmpp:reactions:0"),
         "still known while offline: {f:?}"
     );
+}
+
+/// The password can be changed (the server lists jabber:iq:register), and
+/// the new one is used from then on.
+#[tokio::test]
+async fn change_password() {
+    if test_server().is_none() {
+        eprintln!("PIOPIO_TEST_SERVER not set; skipping");
+        return;
+    }
+    let dot = TestDaemon::start().await.unwrap();
+    let (_, account) = dot.add_local("dot").await;
+    common::wait_until_connected(&account).await;
+    wait_for(20, "the server's features", || async {
+        let f = account.server_features().await.unwrap();
+        (!f.is_empty()).then_some(())
+    })
+    .await;
+    account.change_password("a new one").await.unwrap();
+
+    // Restarted, the daemon logs in with the new password.
+    let data = dot.data.clone();
+    dot.daemon().await.quit().await.unwrap();
+    drop((account, dot));
+    let dot = TestDaemon::start_with(data).await.unwrap();
+    let accounts = dot.daemon().await.list_accounts().await.unwrap();
+    common::wait_until_connected(&dot.account(accounts[0].clone()).await).await;
 }
