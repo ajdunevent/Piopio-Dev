@@ -2254,6 +2254,21 @@ impl Composer {
             .css_classes(["composer-box"])
             .build();
         overlay.add_overlay(&placeholder);
+        // The composer sits in the toolbar's bottom bar, which acts as a
+        // title bar: a double click there would maximise or restore the
+        // window. The text view selects the word on the first double press
+        // without claiming it, so claim it here, after the text view had
+        // its turn.
+        let double = gtk::GestureClick::builder()
+            .button(gtk::gdk::BUTTON_PRIMARY)
+            .propagation_phase(gtk::PropagationPhase::Bubble)
+            .build();
+        double.connect_pressed(|gesture, n_press, _, _| {
+            if n_press >= 2 {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+            }
+        });
+        overlay.add_controller(double);
         let composer = Self {
             widget: overlay.upcast(),
             view,
