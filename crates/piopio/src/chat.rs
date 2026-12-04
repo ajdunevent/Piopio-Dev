@@ -1873,10 +1873,25 @@ impl ChatPage {
         let popover = gtk::Popover::builder()
             .css_classes(["message-menu"])
             .build();
-        if let Some((x, y)) = at {
-            popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-        }
-        popover.set_parent(parent);
+        // Attached to the message's row, which stays while the message is
+        // redrawn (a receipt arriving, say), not to the button or bubble
+        // inside it, which a redraw destroys with the menu still on it.
+        let row: Option<gtk::Widget> = self.rows.borrow().get(id).map(|(r, _)| r.clone().upcast());
+        let anchor = row.unwrap_or_else(|| parent.clone());
+        let bounds = parent.compute_bounds(&anchor);
+        let (ox, oy) = bounds.map_or((0.0, 0.0), |b| (b.x() as f64, b.y() as f64));
+        let rect = match (at, bounds) {
+            (Some((x, y)), _) => gdk::Rectangle::new((ox + x) as i32, (oy + y) as i32, 1, 1),
+            (None, Some(b)) => gdk::Rectangle::new(
+                b.x() as i32,
+                b.y() as i32,
+                b.width().max(1.0) as i32,
+                b.height().max(1.0) as i32,
+            ),
+            (None, None) => gdk::Rectangle::new(0, 0, 1, 1),
+        };
+        popover.set_pointing_to(Some(&rect));
+        popover.set_parent(&anchor);
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(2)
