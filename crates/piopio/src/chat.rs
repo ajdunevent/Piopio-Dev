@@ -47,13 +47,22 @@ fn typing_bubble() -> gtk::Revealer {
         .tooltip_text("Typing…")
         .build();
     bubble.append(&dots);
-    gtk::Revealer::builder()
-        .transition_type(gtk::RevealerTransitionType::Crossfade)
+    // Sliding, so its space opens and closes with it; and not even there
+    // once hidden, so it never leaves a gap under the last message.
+    let revealer = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::SlideUp)
         .transition_duration(TYPING_TRANSITION)
         .reveal_child(false)
+        .visible(false)
         .child(&bubble)
         .css_classes(["message-row"])
-        .build()
+        .build();
+    revealer.connect_child_revealed_notify(|r| {
+        if !r.reveals_child() && !r.is_child_revealed() {
+            r.set_visible(false);
+        }
+    });
+    revealer
 }
 
 /// What the composer is doing besides writing a new message.
@@ -1062,7 +1071,13 @@ impl ChatPage {
         if !animate {
             self.typing.set_transition_duration(0);
         }
+        if on {
+            self.typing.set_visible(true);
+        }
         self.typing.set_reveal_child(on);
+        if !on && !animate {
+            self.typing.set_visible(false);
+        }
         self.typing.set_transition_duration(TYPING_TRANSITION);
         if on {
             if self.stuck.get() {
