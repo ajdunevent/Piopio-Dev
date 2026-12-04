@@ -198,6 +198,11 @@ const SCHEMA: &[&str] = &[
     CREATE INDEX omemo_old_sessions_device
         ON omemo_old_sessions (version, account_id, jid, device_id);
     "#,
+    // Version 12: a picture hidden or shown by hand (NULL follows the
+    // Hide Images setting).
+    r#"
+    ALTER TABLE attachments ADD COLUMN hidden INTEGER;
+    "#,
 ];
 
 /// How many replaced sessions are kept per device.
@@ -299,6 +304,9 @@ pub struct AttachmentRow {
     pub thumbnail: String,
     /// See `files::state`.
     pub state: String,
+    /// Hidden (Some(true)) or shown (Some(false)) by hand; None follows the
+    /// Hide Images setting. Not written by `set_attachment`.
+    pub hidden: Option<bool>,
 }
 
 /// A message about to be stored. Duplicates (same conversation, origin id and
@@ -1059,6 +1067,18 @@ impl Store {
         .await
     }
 
+    /// Hides or shows a message's picture by hand.
+    pub async fn set_attachment_hidden(&self, message: i64, hidden: bool) -> anyhow::Result<()> {
+        self.with(move |db| {
+            db.execute(
+                "UPDATE attachments SET hidden = ?2 WHERE message_id = ?1",
+                params![message, hidden],
+            )
+            .map(drop)
+        })
+        .await
+    }
+
     /// Sets a message's body without marking it edited (a file's link,
     /// once uploaded).
     pub async fn set_body(&self, id: i64, body: String) -> anyhow::Result<()> {
@@ -1458,7 +1478,7 @@ const MESSAGE_COLUMNS: &str = "id, origin_id, server_id, outgoing, sender, body,
 
 fn attachment_of(db: &Connection, message: i64) -> rusqlite::Result<Option<AttachmentRow>> {
     db.prepare_cached(
-        "SELECT message_id, url, name, mime, size, path, thumbnail, state
+        "SELECT message_id, url, name, mime, size, path, thumbnail, state, hidden
          FROM attachments WHERE message_id = ?1",
     )?
     .query_row([message], |r| {
@@ -1471,6 +1491,7 @@ fn attachment_of(db: &Connection, message: i64) -> rusqlite::Result<Option<Attac
             path: r.get(5)?,
             thumbnail: r.get(6)?,
             state: r.get(7)?,
+            hidden: r.get(8)?,
         })
     })
     .optional()

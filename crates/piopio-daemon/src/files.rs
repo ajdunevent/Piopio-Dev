@@ -197,10 +197,21 @@ pub fn dict_entries(a: &AttachmentRow, map: &mut std::collections::HashMap<Strin
     map.insert("file-path".into(), s(&a.path));
     map.insert("file-thumbnail".into(), s(&a.thumbnail));
     map.insert("file-state".into(), s(&a.state));
+    map.insert("file-hidden".into(), s(hidden_text(a.hidden)));
     map.insert(
         "file-animated".into(),
         OwnedValue::from(is_animated(&a.path, &a.mime)),
     );
+}
+
+/// The file-hidden entry: "hidden" or "shown" when set by hand, "" when
+/// following the Hide Images setting.
+pub fn hidden_text(hidden: Option<bool>) -> &'static str {
+    match hidden {
+        Some(true) => "hidden",
+        Some(false) => "shown",
+        None => "",
+    }
 }
 
 /// Whether a downloaded picture moves: a GIF with more than one frame, an
@@ -254,6 +265,7 @@ fn changes(a: &AttachmentRow) -> std::collections::HashMap<&'static str, Value<'
         ("file-path", Value::from(a.path.clone())),
         ("file-thumbnail", Value::from(a.thumbnail.clone())),
         ("file-state", Value::from(a.state.clone())),
+        ("file-hidden", Value::from(hidden_text(a.hidden))),
         ("file-animated", Value::from(is_animated(&a.path, &a.mime))),
     ])
 }
@@ -287,6 +299,7 @@ pub async fn received(session: &Session, conversation: i64, row: &MessageRow, ur
         path: String::new(),
         thumbnail: String::new(),
         state: state::REMOTE.into(),
+        hidden: None,
     };
     save(session, conversation, &a).await;
     if is_picture(&mime) {

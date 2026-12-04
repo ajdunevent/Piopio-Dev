@@ -63,6 +63,8 @@ pub struct Window {
     entries: RefCell<HashMap<String, Entry>>,
     pub accounts: RefCell<Vec<Rc<AccountInfo>>>,
     open: RefCell<Option<(String, Rc<ChatPage>)>>,
+    /// The Hide Images preference: pictures wait for a click.
+    pub hide_images: Cell<bool>,
     /// What the daemon was last told the user is reading.
     viewing: RefCell<String>,
     /// Shown when no conversation is open.
@@ -204,6 +206,7 @@ impl Window {
             toasts,
             entries: RefCell::new(HashMap::new()),
             accounts: RefCell::new(Vec::new()),
+            hide_images: Cell::new(false),
             open: RefCell::new(None),
             viewing: RefCell::default(),
             placeholder,
@@ -309,6 +312,14 @@ impl Window {
         });
     }
 
+    /// Follows a change of the Hide Images preference in the open chat.
+    pub fn set_hide_images(&self, on: bool) {
+        self.hide_images.set(on);
+        if let Some((_, page)) = &*self.open.borrow() {
+            page.redraw();
+        }
+    }
+
     pub fn toast(&self, text: &str) {
         self.toasts.add_toast(adw::Toast::new(text));
     }
@@ -352,6 +363,11 @@ impl Window {
         };
         for path in paths {
             self.add_account_info(path).await;
+        }
+        {
+            let bus = bus.clone();
+            let hide = run(async move { DaemonProxy::new(&bus).await?.hide_images().await }).await;
+            self.hide_images.set(hide.unwrap_or(false));
         }
         self.watch_objects(bus.clone());
         self.load_conversations(&bus).await;

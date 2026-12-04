@@ -405,6 +405,7 @@ async fn offered(session: &Session, peer: FullJid, sid: String, payload: Element
         path: String::new(),
         thumbnail: String::new(),
         state: file_state::DOWNLOADING.into(),
+        hidden: None,
     };
     let Some((row, path)) =
         crate::messages::store_incoming(session, &peer_conv, new, Some(attachment)).await

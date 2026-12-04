@@ -218,6 +218,20 @@ impl Daemon {
         }
     }
 
+    /// Whether pictures in conversations are hidden until clicked (each
+    /// can be shown or hidden by hand too). Writable.
+    #[zbus(property)]
+    fn hide_images(&self) -> bool {
+        crate::settings::get().is_some_and(|s| s.hide_images())
+    }
+
+    #[zbus(property)]
+    async fn set_hide_images(&mut self, on: bool) {
+        if let Some(s) = crate::settings::get() {
+            s.set_hide_images(on).await;
+        }
+    }
+
     /// Which conversation (object path) the window has in front of the
     /// user, or "" for none. Its new messages need no notification.
     fn set_viewing(

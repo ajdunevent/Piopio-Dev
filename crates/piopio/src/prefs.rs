@@ -133,6 +133,29 @@ fn build(
         });
     }
 
+    let pictures = adw::PreferencesGroup::builder()
+        .title("Conversations")
+        .build();
+    let hide_images = adw::SwitchRow::builder()
+        .title("Hide Images")
+        .subtitle("Show pictures only when you click them")
+        .active(window.hide_images.get())
+        .build();
+    pictures.add(&hide_images);
+    page.add(&pictures);
+    {
+        let (d, w) = (daemon.clone(), window.clone());
+        hide_images.connect_active_notify(move |row| {
+            let (d, on, w) = (d.clone(), row.is_active(), w.clone());
+            w.set_hide_images(on);
+            glib::spawn_future_local(async move {
+                if let Err(e) = run(async move { d.set_hide_images(on).await }).await {
+                    w.toast(&client::explain(&e));
+                }
+            });
+        });
+    }
+
     // Who's blocked, to unblock them: blocking also removes them from the
     // contacts and the conversation list, so this is where they are.
     let blocked = adw::PreferencesGroup::builder()

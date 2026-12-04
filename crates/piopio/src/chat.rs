@@ -1142,6 +1142,35 @@ impl ChatPage {
     }
 
     /// Applies a MessageChanged: merges the changes and redraws the bubble.
+    /// Draws every message again (after a display preference changed).
+    pub fn redraw(self: &Rc<Self>) {
+        let rows: Vec<_> = self.rows.borrow().values().cloned().collect();
+        for (row, m) in rows {
+            set_child(&row, &self.message(&m));
+        }
+        self.regroup();
+    }
+
+    /// Whether a message's picture is hidden: by hand, or else by the Hide
+    /// Images preference.
+    fn picture_hidden(&self, m: &Dict) -> bool {
+        match text(m, "file-hidden").as_str() {
+            "hidden" => true,
+            "shown" => false,
+            _ => self.window.upgrade().is_some_and(|w| w.hide_images.get()),
+        }
+    }
+
+    fn set_picture_hidden(self: &Rc<Self>, id: &str, hidden: bool) {
+        let (proxy, id, window) = (self.proxy.clone(), id.to_owned(), self.window.clone());
+        glib::spawn_future_local(async move {
+            let result = run(async move { proxy.set_hidden(&id, hidden).await }).await;
+            if let (Err(e), Some(w)) = (result, window.upgrade()) {
+                w.toast(&client::explain(&e));
+            }
+        });
+    }
+
     fn update(self: &Rc<Self>, id: &str, changes: Dict) {
         let found = self.rows.borrow().get(id).cloned();
         let Some((row, mut m)) = found else { return };
@@ -1383,6 +1412,9 @@ impl ChatPage {
         let path = text(m, "file-path");
         let thumbnail = text(m, "file-thumbnail");
         let name = text(m, "file-name");
+        if !thumbnail.is_empty() && !path.is_empty() && self.picture_hidden(m) {
+            return self.hidden_picture(&id, &name);
+        }
         if !thumbnail.is_empty() && !path.is_empty() && flag(m, "file-animated") {
             let p = path.clone();
             let player = crate::animation::player(&thumbnail, &path, move || open_file(&p));
@@ -1480,6 +1512,48 @@ impl ChatPage {
             _ => {}
         }
         row.upcast()
+    }
+
+    /// A hidden picture's stand-in; a click shows the picture (it doesn't
+    /// open it).
+    fn hidden_picture(self: &Rc<Self>, id: &str, name: &str) -> gtk::Widget {
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .valign(gtk::Align::Center)
+            .build();
+        content.append(
+            &gtk::Image::builder()
+                .icon_name("view-conceal-symbolic")
+                .pixel_size(32)
+                .build(),
+        );
+        content.append(
+            &gtk::Label::builder()
+                .label("Hidden Image")
+                .css_classes(["heading"])
+                .build(),
+        );
+        content.append(
+            &gtk::Label::builder()
+                .label("Click to show")
+                .css_classes(["caption", "dim-label"])
+                .build(),
+        );
+        let button = gtk::Button::builder()
+            .child(&content)
+            .tooltip_text(name)
+            .width_request(240)
+            .height_request(180)
+            .css_classes(["hidden-picture"])
+            .build();
+        let (weak, id) = (Rc::downgrade(self), id.to_owned());
+        button.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.set_picture_hidden(&id, false);
+            }
+        });
+        button.upcast()
     }
 
     /// Asks for a file and shares it.
@@ -1800,6 +1874,17 @@ impl ChatPage {
         let has_file = message
             .as_ref()
             .is_some_and(|m| !text(m, "file-state").is_empty());
+        let picture = message
+            .as_ref()
+            .filter(|m| !text(m, "file-thumbnail").is_empty() && !text(m, "file-path").is_empty())
+            .map(|m| self.picture_hidden(m));
+        if let Some(hidden) = picture {
+            let target = id.to_owned();
+            content.append(&item(
+                if hidden { "Show Image" } else { "Hide Image" },
+                Box::new(move |this| this.set_picture_hidden(&target, !hidden)),
+            ));
+        }
         if let Some((path, name, image)) = file {
             if image {
                 let path = path.clone();

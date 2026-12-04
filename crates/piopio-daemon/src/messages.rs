@@ -2174,6 +2174,7 @@ impl ConversationObject {
             path,
             thumbnail,
             state: crate::files::state::UPLOADING.into(),
+            hidden: None,
         };
         let _ = self.session.store.set_attachment(attachment.clone()).await;
         row.attachment = Some(attachment.clone());
@@ -2401,6 +2402,39 @@ impl ConversationObject {
             ));
         }
         rich::react(&self.session, self.row.id, target, self.me().await, unique).await;
+        Ok(())
+    }
+
+    /// Hides or shows a message's picture, whatever the Hide Images
+    /// setting says. Only on this device; nobody else is told.
+    async fn set_hidden(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        id: &str,
+        hidden: bool,
+    ) -> zbus::fdo::Result<()> {
+        access::check(&header)?;
+        let target = self.target(id).await?;
+        if target.attachment.is_none() {
+            return Err(zbus::fdo::Error::InvalidArgs(
+                "the message has no picture".into(),
+            ));
+        }
+        self.session
+            .store
+            .set_attachment_hidden(target.id, hidden)
+            .await
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+        emit_changed(
+            &self.session,
+            self.row.id,
+            target.id,
+            HashMap::from([(
+                "file-hidden",
+                Value::from(crate::files::hidden_text(Some(hidden))),
+            )]),
+        )
+        .await;
         Ok(())
     }
 

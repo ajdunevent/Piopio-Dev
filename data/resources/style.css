@@ -90,3 +90,12 @@ popover.message-menu button.menu-item {
   min-height: 32px;
   padding: 0 12px;
 }
+
+/* A hidden picture's stand-in, the size of a picture. */
+button.hidden-picture {
+  border-radius: 12px;
+  background-color: alpha(currentColor, 0.08);
+}
+button.hidden-picture:hover {
+  background-color: alpha(currentColor, 0.12);
+}

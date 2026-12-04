@@ -1,5 +1,6 @@
 //! App-wide settings, kept in the database: whether the daemon starts at
-//! login, keeps running with no window, and warns before quitting.
+//! login, keeps running with no window, warns before quitting, and
+//! hides pictures until clicked.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -13,6 +14,7 @@ pub struct Settings {
     start_at_login: AtomicBool,
     run_in_background: AtomicBool,
     warn_on_quit: AtomicBool,
+    hide_images: AtomicBool,
 }
 
 /// The settings, once [`load`] has run.
@@ -28,6 +30,10 @@ pub async fn load(store: Store) -> Arc<Settings> {
             store.setting("run-in-background").await.ok().flatten(),
         )),
         warn_on_quit: AtomicBool::new(flag(store.setting("warn-on-quit").await.ok().flatten())),
+        // Off unless chosen.
+        hide_images: AtomicBool::new(
+            store.setting("hide-images").await.ok().flatten().as_deref() == Some("true"),
+        ),
         store,
     });
     let _ = SETTINGS.set(settings.clone());
@@ -46,6 +52,15 @@ impl Settings {
 
     pub fn warn_on_quit(&self) -> bool {
         self.warn_on_quit.load(Ordering::SeqCst)
+    }
+
+    pub fn hide_images(&self) -> bool {
+        self.hide_images.load(Ordering::SeqCst)
+    }
+
+    pub async fn set_hide_images(&self, on: bool) {
+        self.hide_images.store(on, Ordering::SeqCst);
+        let _ = self.store.set_setting("hide-images", on.to_string()).await;
     }
 
     pub async fn set_warn_on_quit(&self, on: bool) {

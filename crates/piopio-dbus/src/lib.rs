@@ -77,6 +77,12 @@ pub trait Daemon {
     #[zbus(property)]
     fn set_warn_on_quit(&self, on: bool) -> zbus::Result<()>;
 
+    /// Hide pictures until clicked.
+    #[zbus(property)]
+    fn hide_images(&self) -> zbus::Result<bool>;
+    #[zbus(property)]
+    fn set_hide_images(&self, on: bool) -> zbus::Result<()>;
+
     /// The conversation the window shows a focused user ("" for none).
     fn set_viewing(&self, conversation: &str) -> zbus::Result<()>;
 
@@ -320,6 +326,9 @@ pub trait Conversation {
 
     /// Retracts one of our messages.
     fn retract(&self, id: &str) -> zbus::Result<()>;
+
+    /// Hides or shows a message's picture on this device (file-hidden).
+    fn set_hidden(&self, id: &str, hidden: bool) -> zbus::Result<()>;
 
     #[zbus(signal)]
     fn message_added(&self, message: Dict) -> zbus::Result<()>;
