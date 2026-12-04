@@ -2132,6 +2132,16 @@ impl ConversationObject {
                 "the file is too large".into(),
             ));
         }
+        // Said now rather than after the upload fails (16: what encrypting
+        // adds).
+        if let Some(max) = crate::files::upload_limit(&self.session).await
+            && data.len() as u64 + 16 > max
+        {
+            return Err(zbus::fdo::Error::InvalidArgs(format!(
+                "the file is larger than your server allows ({} MB)",
+                max / 1_000_000
+            )));
+        }
         let name = {
             let n = crate::files::name_of(&format!("/{}", name.replace('/', "_")));
             if n.is_empty() { "file".to_owned() } else { n }
@@ -2162,17 +2172,16 @@ impl ConversationObject {
             .await
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?
             .expect("a fresh origin id is never a duplicate");
-        let (path, thumbnail) = crate::files::keep_own_copy(row.id, &name, &mime, data.clone())
-            .await
-            .unwrap_or_default();
+        // Our copy and its thumbnail come later (see below): a big photo
+        // takes seconds to decode, and the message shows at once.
         let mut attachment = crate::store::AttachmentRow {
             message_id: row.id,
             url: String::new(),
             name: name.clone(),
             mime: mime.clone(),
             size: Some(data.len() as i64),
-            path,
-            thumbnail,
+            path: String::new(),
+            thumbnail: String::new(),
             state: crate::files::state::UPLOADING.into(),
             hidden: None,
         };
@@ -2190,6 +2199,13 @@ impl ConversationObject {
         let wanted = self.wants_encryption().await;
         let message_id = row.id;
         tokio::spawn(async move {
+            let (path, thumbnail) =
+                crate::files::keep_own_copy(message_id, &name, &mime, data.clone())
+                    .await
+                    .unwrap_or_default();
+            attachment.path = path;
+            attachment.thumbnail = thumbnail;
+            crate::files::save_attachment(&session, conversation, &attachment).await;
             // Only encrypt the file if the message carrying its key will be.
             let wanted = wanted
                 && (kind == MessageType::Groupchat

@@ -515,6 +515,11 @@ async fn service(session: &Shared) -> Option<Service> {
     found
 }
 
+/// The largest file the server's upload service takes, if it says.
+pub(crate) async fn upload_limit(session: &Shared) -> Option<u64> {
+    service(session).await.and_then(|(_, max)| max)
+}
+
 /// Uploads a file; returns the link to share (an `aesgcm://` link when
 /// `encrypt` is set).
 pub async fn upload(

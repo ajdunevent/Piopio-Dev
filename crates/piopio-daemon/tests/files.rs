@@ -251,3 +251,36 @@ async fn avatar_of_someone_new() {
     })
     .await;
 }
+
+/// A file over the upload service's limit is refused straight away, with
+/// the reason, rather than shown and then failing.
+#[tokio::test]
+async fn too_large_for_the_server() {
+    if test_server().is_none() {
+        eprintln!("PIOPIO_TEST_SERVER not set; skipping");
+        return;
+    }
+    let dot = TestDaemon::start().await.unwrap();
+    let (_, account) = dot.add_local("dot").await;
+    common::wait_until_connected(&account).await;
+    let chat = dot
+        .conversation(account.start_chat("abe@localhost").await.unwrap())
+        .await;
+    // The test server takes up to 10 MiB.
+    let mut big = tempfile::tempfile().unwrap();
+    big.write_all(&vec![7u8; 11 * 1024 * 1024]).unwrap();
+    use std::io::Seek;
+    big.rewind().unwrap();
+    let refused = chat
+        .send_file(zbus::zvariant::Fd::from(&big), "big.bin", HashMap::new())
+        .await
+        .expect_err("too large");
+    assert!(
+        refused
+            .to_string()
+            .contains("larger than your server allows"),
+        "{refused}"
+    );
+    let messages = chat.get_messages("", 10).await.unwrap();
+    assert!(messages.is_empty(), "nothing shown for it: {messages:?}");
+}
