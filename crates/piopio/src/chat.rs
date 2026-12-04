@@ -25,6 +25,37 @@ const QUICK_REACTIONS: &[&str] = &["👍", "❤️", "😂", "😮", "😢", "�
 
 type MenuAction = Box<dyn Fn(&Rc<ChatPage>)>;
 
+const TYPING_TRANSITION: u32 = 200;
+
+/// Three dots in an incoming bubble, bouncing in turn (see style.css).
+fn typing_bubble() -> gtk::Revealer {
+    let dots = gtk::Box::builder()
+        .spacing(4)
+        .valign(gtk::Align::Center)
+        .build();
+    for nth in ["first", "second", "third"] {
+        dots.append(
+            &gtk::Box::builder()
+                .valign(gtk::Align::Center)
+                .css_classes(["typing-dot", nth])
+                .build(),
+        );
+    }
+    let bubble = gtk::Box::builder()
+        .halign(gtk::Align::Start)
+        .css_classes(["bubble", "incoming", "typing-bubble"])
+        .tooltip_text("Typing…")
+        .build();
+    bubble.append(&dots);
+    gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::Crossfade)
+        .transition_duration(TYPING_TRANSITION)
+        .reveal_child(false)
+        .child(&bubble)
+        .css_classes(["message-row"])
+        .build()
+}
+
 /// What the composer is doing besides writing a new message.
 #[derive(Clone, Default, PartialEq)]
 enum Mode {
@@ -76,6 +107,10 @@ pub struct ChatPage {
     typing_timer: RefCell<Option<glib::SourceId>>,
     /// The subtitle when the peer isn't typing.
     subtitle: RefCell<String>,
+    /// Three bouncing dots at the end of the history while the peer types.
+    typing: gtk::Revealer,
+    /// Hides the dots if the peer never says they stopped.
+    typing_expiry: RefCell<Option<glib::SourceId>>,
     loading: Cell<bool>,
     /// The view is at the end and follows new messages (see stick_to_end).
     stuck: Cell<bool>,
@@ -126,6 +161,9 @@ impl ChatPage {
             .valign(gtk::Align::End)
             .css_classes(["chat-history"])
             .build();
+        // Always the last child of the history (see append).
+        let typing = typing_bubble();
+        messages.append(&typing);
         let clamp = adw::Clamp::builder()
             .maximum_size(800)
             .tightening_threshold(600)
@@ -279,6 +317,8 @@ impl ChatPage {
             oldest: RefCell::default(),
             typing_timer: RefCell::default(),
             subtitle: RefCell::default(),
+            typing,
+            typing_expiry: RefCell::default(),
             loading: Cell::new(false),
             stuck: Cell::new(true),
             following: Cell::new(false),
@@ -999,13 +1039,44 @@ impl ChatPage {
         glib::spawn_future_local(async move {
             while let Ok(state) = changes.recv().await {
                 let Some(this) = weak.upgrade() else { break };
-                if state == "composing" {
+                let typing = state == "composing";
+                if typing {
                     this.title.set_subtitle("typing…");
                 } else {
                     this.title.set_subtitle(&this.subtitle.borrow());
                 }
+                this.show_typing(typing, true);
             }
         });
+    }
+
+    /// Shows or hides the typing dots. Shown, they go after a while even
+    /// if the peer never says they stopped (their app quit, say).
+    fn show_typing(self: &Rc<Self>, on: bool, animate: bool) {
+        /// How long the dots stay without a word from the peer's app, which
+        /// says "paused" after a few seconds without typing.
+        const EXPIRY: std::time::Duration = std::time::Duration::from_secs(30);
+        if let Some(timer) = self.typing_expiry.borrow_mut().take() {
+            timer.remove();
+        }
+        if !animate {
+            self.typing.set_transition_duration(0);
+        }
+        self.typing.set_reveal_child(on);
+        self.typing.set_transition_duration(TYPING_TRANSITION);
+        if on {
+            if self.stuck.get() {
+                self.scroll_to_end();
+            }
+            let weak = Rc::downgrade(self);
+            let id = glib::timeout_add_local_once(EXPIRY, move || {
+                if let Some(this) = weak.upgrade() {
+                    this.typing_expiry.borrow_mut().take();
+                    this.show_typing(false, true);
+                }
+            });
+            *self.typing_expiry.borrow_mut() = Some(id);
+        }
     }
 
     /// Keeps the send button and the composer's hint in step with
@@ -1083,6 +1154,11 @@ impl ChatPage {
     fn append(self: &Rc<Self>, m: &Dict) {
         let row = self.row(m);
         self.messages.append(&row);
+        self.messages.reorder_child_after(&self.typing, Some(&row));
+        // Their message takes the dots' place.
+        if !flag(m, "outgoing") && self.typing.reveals_child() {
+            self.show_typing(false, false);
+        }
         self.regroup();
     }
 

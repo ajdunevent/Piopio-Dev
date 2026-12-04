@@ -99,3 +99,22 @@ button.hidden-picture {
 button.hidden-picture:hover {
   background-color: alpha(currentColor, 0.12);
 }
+
+/* The peer is typing: three dots bouncing in turn. */
+.typing-bubble { padding: 12px 14px; margin-top: 2px; }
+.typing-dot {
+  min-width: 7px;
+  min-height: 7px;
+  border-radius: 999px;
+  background-color: currentColor;
+  opacity: 0.35;
+  animation: typing-bounce 1.2s ease-in-out infinite;
+}
+.typing-dot.second { animation-delay: 0.15s; }
+.typing-dot.third { animation-delay: 0.3s; }
+@keyframes typing-bounce {
+  0% { opacity: 0.35; transform: translateY(0); }
+  30% { opacity: 0.9; transform: translateY(-3px); }
+  60% { opacity: 0.35; transform: translateY(0); }
+  100% { opacity: 0.35; transform: translateY(0); }
+}
