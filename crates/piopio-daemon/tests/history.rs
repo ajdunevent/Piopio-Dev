@@ -99,3 +99,39 @@ async fn roster_conversation_learns_encryption() {
     })
     .await;
 }
+
+/// Searching a conversation finds messages with every word, in any case,
+/// newest first, and skips deleted ones.
+#[tokio::test]
+async fn search_in_a_conversation() {
+    if test_server().is_none() {
+        eprintln!("PIOPIO_TEST_SERVER not set; skipping");
+        return;
+    }
+    let d = TestDaemon::start().await.unwrap();
+    let (_, account) = d.add_local("bea").await;
+    let chat = d
+        .conversation(account.start_chat("cal@localhost").await.unwrap())
+        .await;
+    let mut ids = vec![];
+    for body in [
+        "Bring BOOTS, it's muddy",
+        "coffee at nine",
+        "boots and gaiters",
+        "the muddy bridge",
+        "Muddy boots again",
+    ] {
+        ids.push(chat.send(body, HashMap::new()).await.unwrap());
+    }
+    let found = chat.search_messages("muddy boots", 50).await.unwrap();
+    let bodies: Vec<String> = found.iter().map(|m| text(m, "body")).collect();
+    assert_eq!(bodies, ["Muddy boots again", "Bring BOOTS, it's muddy"]);
+
+    chat.retract(&ids[4]).await.unwrap();
+    let found = chat.search_messages("boots", 50).await.unwrap();
+    let bodies: Vec<String> = found.iter().map(|m| text(m, "body")).collect();
+    assert_eq!(bodies, ["boots and gaiters", "Bring BOOTS, it's muddy"]);
+
+    assert!(chat.search_messages("  ", 50).await.unwrap().is_empty());
+    assert_eq!(chat.search_messages("boots", 1).await.unwrap().len(), 1);
+}

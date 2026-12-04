@@ -2000,6 +2000,24 @@ impl ConversationObject {
         Ok(rows.iter().map(message_dict).collect())
     }
 
+    /// Messages here containing every word of the query, newest first, as
+    /// GetMessages gives them. Searches what this device has stored.
+    async fn search_messages(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        query: &str,
+        limit: u32,
+    ) -> zbus::fdo::Result<Vec<HashMap<String, OwnedValue>>> {
+        access::check(&header)?;
+        let rows = self
+            .session
+            .store
+            .search_messages(self.row.id, query.to_owned(), limit.clamp(1, 500))
+            .await
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+        Ok(rows.iter().map(message_dict).collect())
+    }
+
     /// Sends a message. Returns its id right away; its state follows as
     /// MessageChanged signals (pending → sent → received → displayed).
     /// Options: "reply-to" (s), the id of the message this one answers.

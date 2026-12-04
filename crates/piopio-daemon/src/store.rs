@@ -750,6 +750,56 @@ impl Store {
         .await
     }
 
+    /// Messages in a conversation containing every word of `query`, newest
+    /// first. Case doesn't matter; files match by name rather than by the
+    /// link they were sent as. Deleted and unreadable messages never match.
+    pub async fn search_messages(
+        &self,
+        conversation: i64,
+        query: String,
+        limit: u32,
+    ) -> anyhow::Result<Vec<MessageRow>> {
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        if words.is_empty() {
+            return Ok(vec![]);
+        }
+        self.with(move |db| {
+            let mut q = db.prepare(
+                "SELECT m.id, m.body, a.name FROM messages m
+                 LEFT JOIN attachments a ON a.message_id = m.id
+                 WHERE m.conversation_id = ?1 AND m.retracted = 0
+                 AND m.encryption != 'omemo-failed'
+                 ORDER BY m.timestamp DESC, m.id DESC",
+            )?;
+            let mut rows = q.query(params![conversation])?;
+            let mut ids = Vec::new();
+            while let Some(r) = rows.next()? {
+                let body: String = r.get(1)?;
+                let name: Option<String> = r.get(2)?;
+                let haystack = name.unwrap_or(body).to_lowercase();
+                if words.iter().all(|w| haystack.contains(w.as_str())) {
+                    ids.push(r.get::<_, i64>(0)?);
+                    if ids.len() >= limit as usize {
+                        break;
+                    }
+                }
+            }
+            let mut out = Vec::with_capacity(ids.len());
+            for id in ids {
+                let mut row = db.query_row(
+                    &format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE id = ?1"),
+                    [id],
+                    message_from_row,
+                )?;
+                row.reactions = reactions_of(db, row.id)?;
+                row.attachment = attachment_of(db, row.id)?;
+                out.push(row);
+            }
+            Ok(out)
+        })
+        .await
+    }
+
     /// Updates an outgoing message's state, found by its origin id. Returns
     /// the updated row, or None if no such message exists. States only move
     /// forward: a late "sent" never overwrites "received".

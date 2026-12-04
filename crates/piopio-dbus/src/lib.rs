@@ -252,6 +252,9 @@ pub trait Conversation {
     /// One page of history, newest last, older than `before_id` ("" = newest).
     fn get_messages(&self, before_id: &str, limit: u32) -> zbus::Result<Vec<Dict>>;
 
+    /// Messages containing every word of the query, newest first.
+    fn search_messages(&self, query: &str, limit: u32) -> zbus::Result<Vec<Dict>>;
+
     /// Sends a message; returns its id. Options: "reply-to" (s), the id
     /// of the message this one answers.
     fn send(

@@ -126,6 +126,14 @@ pub struct ChatPage {
     /// Set while the view moves itself, so that isn't taken as the user's.
     following: Cell<bool>,
     at_start: Cell<bool>,
+    /// Searching this conversation: the bar under the header, and what
+    /// shows in place of the history while there's something to find.
+    search_bar: gtk::SearchBar,
+    search_entry: gtk::SearchEntry,
+    content: gtk::Stack,
+    results: gtk::ListBox,
+    /// Counts searches, so a slow answer to an older one is dropped.
+    search_serial: Cell<u32>,
 }
 
 impl ChatPage {
@@ -152,6 +160,11 @@ impl ChatPage {
             .menu_model(&menu)
             .build();
         header.pack_end(&more);
+        let search_button = gtk::ToggleButton::builder()
+            .icon_name("system-search-symbolic")
+            .tooltip_text("Search Conversation")
+            .build();
+        header.pack_end(&search_button);
         // A Call menu (voice, video), shown once the peer's apps are known
         // to take calls; it offers only the kinds they support.
         let call = gtk::MenuButton::builder()
@@ -283,9 +296,59 @@ impl ChatPage {
         let view = adw::ToolbarView::builder()
             .top_bar_style(adw::ToolbarStyle::Raised)
             .build();
+        let search_entry = gtk::SearchEntry::builder()
+            .placeholder_text("Search Conversation")
+            .hexpand(true)
+            .build();
+        let search_clamp = adw::Clamp::builder()
+            .maximum_size(500)
+            .child(&search_entry)
+            .build();
+        let search_bar = gtk::SearchBar::builder()
+            .child(&search_clamp)
+            .show_close_button(false)
+            .build();
+        search_bar.connect_entry(&search_entry);
+        search_button
+            .bind_property("active", &search_bar, "search-mode-enabled")
+            .bidirectional()
+            .sync_create()
+            .build();
+        let results = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .valign(gtk::Align::Start)
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(12)
+            .margin_end(12)
+            .css_classes(["boxed-list"])
+            .build();
+        let results_scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(
+                &adw::Clamp::builder()
+                    .maximum_size(800)
+                    .tightening_threshold(600)
+                    .child(&results)
+                    .build(),
+            )
+            .build();
+        let nothing = adw::StatusPage::builder()
+            .icon_name("system-search-symbolic")
+            .title("No Results")
+            .description("Only messages on this device are searched")
+            .build();
+        let content = gtk::Stack::new();
+        content.add_named(&scroller, Some("history"));
+        content.add_named(&results_scroller, Some("results"));
+        content.add_named(&nothing, Some("nothing"));
+        content.set_visible_child_name("history");
+
         view.add_top_bar(&header);
+        view.add_top_bar(&search_bar);
         view.add_top_bar(&blocked_banner);
-        view.set_content(Some(&scroller));
+        view.set_content(Some(&content));
         view.add_bottom_bar(&composer);
         view.set_bottom_bar_style(adw::ToolbarStyle::Raised);
         let page = adw::NavigationPage::new(&view, "Chat");
@@ -332,7 +395,13 @@ impl ChatPage {
             stuck: Cell::new(true),
             following: Cell::new(false),
             at_start: Cell::new(false),
+            search_bar: search_bar.clone(),
+            search_entry: search_entry.clone(),
+            content,
+            results: results.clone(),
+            search_serial: Cell::new(0),
         });
+        this.connect_search();
 
         let weak = Rc::downgrade(&this);
         entry.connect_changed(move |text| {
@@ -1131,6 +1200,176 @@ impl ChatPage {
                     "Unencrypted Message"
                 }));
             }
+        });
+    }
+
+    fn connect_search(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.search_entry.connect_search_changed(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.search();
+            }
+        });
+        // Enter goes to the newest match.
+        let weak = Rc::downgrade(self);
+        self.search_entry.connect_activate(move |_| {
+            if let Some(this) = weak.upgrade()
+                && this.content.visible_child_name().as_deref() == Some("results")
+                && let Some(row) = this.results.row_at_index(0)
+            {
+                this.found(row.widget_name().to_string());
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.results.connect_row_activated(move |_, row| {
+            if let Some(this) = weak.upgrade() {
+                this.found(row.widget_name().to_string());
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.search_bar
+            .connect_search_mode_enabled_notify(move |bar| {
+                let Some(this) = weak.upgrade() else { return };
+                if bar.is_search_mode() {
+                    this.search_entry.grab_focus();
+                } else {
+                    this.search_entry.set_text("");
+                    this.content.set_visible_child_name("history");
+                    // Not to a message, which would select its text.
+                    this.entry.grab_focus();
+                }
+            });
+        // Ctrl+F opens it from anywhere in the conversation.
+        let shortcuts = gtk::ShortcutController::new();
+        // Before the focused widget (a message's text, the box) sees it.
+        shortcuts.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        shortcuts.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("<Control>f"),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                if let Some(this) = weak.upgrade() {
+                    this.search_bar.set_search_mode(true);
+                    this.search_entry.grab_focus();
+                }
+                glib::Propagation::Stop
+            })),
+        ));
+        self.page.add_controller(shortcuts);
+    }
+
+    /// Looks for what's in the search box; an empty box shows the history.
+    fn search(self: &Rc<Self>) {
+        let query = self.search_entry.text().trim().to_owned();
+        let serial = self.search_serial.get().wrapping_add(1);
+        self.search_serial.set(serial);
+        if query.is_empty() {
+            self.content.set_visible_child_name("history");
+            return;
+        }
+        let proxy = self.proxy.clone();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let q = query.clone();
+            let found = run(async move { proxy.search_messages(&q, 200).await }).await;
+            let Some(this) = weak.upgrade() else { return };
+            if this.search_serial.get() != serial {
+                return;
+            }
+            let found = found.unwrap_or_default();
+            while let Some(row) = this.results.row_at_index(0) {
+                this.results.remove(&row);
+            }
+            let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+            for m in &found {
+                this.results.append(&this.result_row(m, &words));
+            }
+            this.content.set_visible_child_name(if found.is_empty() {
+                "nothing"
+            } else {
+                "results"
+            });
+        });
+    }
+
+    fn result_row(&self, m: &Dict, words: &[String]) -> adw::ActionRow {
+        let who = if flag(m, "outgoing") {
+            "You".to_owned()
+        } else if self.is_room.get() {
+            let sender = text(m, "sender");
+            sender
+                .split_once('/')
+                .map(|(_, n)| n.to_owned())
+                .unwrap_or(sender)
+        } else {
+            self.title.title.label().to_string()
+        };
+        let name = text(m, "file-name");
+        let body = if name.is_empty() {
+            text(m, "body")
+        } else {
+            name
+        };
+        let row = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(&format!("{who} · {}", time_of(m))))
+            .subtitle(highlighted(&snippet(&body, words), words))
+            .subtitle_lines(3)
+            .activatable(true)
+            .css_classes(["search-result"])
+            .build();
+        row.set_widget_name(&text(m, "id"));
+        row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        row
+    }
+
+    /// Closes the search and shows the message, loading older history
+    /// until it's there.
+    fn found(self: &Rc<Self>, id: String) {
+        self.search_bar.set_search_mode(false);
+        // Not following new messages to the end while going back.
+        self.stuck.set(false);
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            loop {
+                let Some(this) = weak.upgrade() else { return };
+                if this.rows.borrow().contains_key(&id) || this.at_start.get() {
+                    break;
+                }
+                if this.loading.get() {
+                    glib::timeout_future(std::time::Duration::from_millis(50)).await;
+                } else {
+                    this.load_older().await;
+                }
+            }
+            // Once the loaded history is laid out; and again in case laying
+            // out pictures moved it.
+            for wait in [100, 300] {
+                glib::timeout_future(std::time::Duration::from_millis(wait)).await;
+                let Some(this) = weak.upgrade() else { return };
+                this.scroll_to_message(&id, wait == 100);
+            }
+        });
+    }
+
+    fn scroll_to_message(self: &Rc<Self>, id: &str, light: bool) {
+        let Some((row, _)) = self.rows.borrow().get(id).cloned() else {
+            return;
+        };
+        let Some(top) = row.compute_point(&self.messages, &gtk::graphene::Point::zero()) else {
+            return;
+        };
+        let adj = self.scroller.vadjustment();
+        // A little above the middle, where the eye goes.
+        let target = top.y() as f64 - (adj.page_size() - row.height() as f64) / 3.0;
+        self.stuck.set(false);
+        self.following.set(true);
+        adj.set_value(target.clamp(0.0, adj.upper() - adj.page_size()));
+        self.following.set(false);
+        if !light {
+            return;
+        }
+        row.add_css_class("found");
+        glib::timeout_add_local_once(std::time::Duration::from_millis(1600), move || {
+            row.remove_css_class("found");
         });
     }
 
@@ -2545,6 +2784,66 @@ fn set_child(row: &gtk::Box, child: &gtk::Widget) {
         row.remove(&old);
     }
     row.append(child);
+}
+
+/// Part of a long message around the first word searched for.
+fn snippet(body: &str, words: &[String]) -> String {
+    const BEFORE: usize = 40;
+    let lower = body.to_lowercase();
+    // Lowercasing kept the byte positions only if it kept the length.
+    let at = if lower.len() == body.len() {
+        words.iter().filter_map(|w| lower.find(w.as_str())).min()
+    } else {
+        None
+    };
+    let flat: String = match at {
+        Some(at) if body[..at].chars().count() > BEFORE => {
+            let start = body[..at]
+                .char_indices()
+                .rev()
+                .nth(BEFORE - 1)
+                .map_or(0, |(i, _)| i);
+            // From the start of a word.
+            let start = body[start..at]
+                .find(char::is_whitespace)
+                .map_or(start, |i| start + i + 1);
+            format!("…{}", &body[start..])
+        }
+        _ => body.to_owned(),
+    };
+    flat.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The text as markup, with the words searched for in bold.
+fn highlighted(body: &str, words: &[String]) -> String {
+    let lower = body.to_lowercase();
+    if lower.len() != body.len() {
+        return glib::markup_escape_text(body).to_string();
+    }
+    let mut marks = vec![false; body.len()];
+    for w in words.iter().filter(|w| !w.is_empty()) {
+        let mut from = 0;
+        while let Some(i) = lower[from..].find(w.as_str()) {
+            let start = from + i;
+            marks[start..start + w.len()]
+                .iter_mut()
+                .for_each(|m| *m = true);
+            from = start + w.len();
+        }
+    }
+    let mut out = String::new();
+    let mut bold = false;
+    for (i, c) in body.char_indices() {
+        if marks[i] != bold {
+            out.push_str(if marks[i] { "<b>" } else { "</b>" });
+            bold = marks[i];
+        }
+        out.push_str(&glib::markup_escape_text(c.encode_utf8(&mut [0; 4])));
+    }
+    if bold {
+        out.push_str("</b>");
+    }
+    out
 }
 
 fn time_of(m: &Dict) -> String {

@@ -118,3 +118,7 @@ button.hidden-picture:hover {
   60% { opacity: 0.35; transform: translateY(0); }
   100% { opacity: 0.35; transform: translateY(0); }
 }
+
+/* A message found by searching, lit up briefly when shown. */
+.chat-history > .message-row { transition: background-color 600ms ease-out; border-radius: 12px; }
+.chat-history > .message-row.found { background-color: alpha(@accent_bg_color, 0.18); }
