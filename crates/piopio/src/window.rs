@@ -34,6 +34,8 @@ struct Entry {
     pinned: bool,
     /// The newest message's preview, shown again when typing stops.
     preview_text: String,
+    /// The newest message, so an edit or deletion of it shows here too.
+    newest: Option<Dict>,
     unread: u32,
 }
 
@@ -817,6 +819,7 @@ impl Window {
                 last_activity: last,
                 pinned,
                 preview_text,
+                newest,
                 unread,
             },
         );
@@ -830,6 +833,7 @@ impl Window {
             let proxy = proxy.clone();
             client::forward(move || async move {
                 let added = proxy.receive_message_added().await.ok()?;
+                let changed = proxy.receive_message_changed().await.ok()?;
                 let unread = proxy.receive_unread_changed().await;
                 let title = proxy.receive_title_changed().await;
                 let last = proxy.receive_last_activity_changed().await;
@@ -855,6 +859,13 @@ impl Window {
                             s.args()
                                 .ok()
                                 .map(|a| RowEvent::Message(a.message().clone()))
+                        })
+                        .boxed(),
+                    changed
+                        .filter_map(|s| async move {
+                            s.args()
+                                .ok()
+                                .map(|a| RowEvent::Changed(a.id().to_string(), a.changes().clone()))
                         })
                         .boxed(),
                     unread
@@ -887,6 +898,21 @@ impl Window {
                 entry.preview_text = preview(&m, room);
                 entry.preview.set_markup(&entry.preview_text);
                 entry.preview.remove_css_class("typing");
+                entry.newest = Some(m);
+            }
+            // Only the newest message shows here.
+            RowEvent::Changed(id, changes) => {
+                let Some(newest) = entry.newest.as_mut() else {
+                    return;
+                };
+                if text(newest, "id") != id {
+                    return;
+                }
+                newest.extend(changes);
+                entry.preview_text = preview(newest, room);
+                if !entry.preview.has_css_class("typing") {
+                    entry.preview.set_markup(&entry.preview_text);
+                }
             }
             RowEvent::Typing(state) => {
                 if state == "composing" {
@@ -1002,6 +1028,8 @@ impl Window {
 
 enum RowEvent {
     Message(Dict),
+    /// A message's id and what changed in it.
+    Changed(String, Dict),
     Unread(u32),
     Title(String),
     Activity(i64),

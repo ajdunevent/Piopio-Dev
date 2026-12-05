@@ -62,6 +62,81 @@ fn decode(path: &str) -> anyhow::Result<Vec<RawFrame>> {
     Ok(out)
 }
 
+fn textures(raw: Vec<RawFrame>) -> Vec<Frame> {
+    raw.into_iter()
+        .map(|(w, h, rgba, delay)| Frame {
+            texture: gdk::MemoryTexture::new(
+                w as i32,
+                h as i32,
+                gdk::MemoryFormat::R8g8b8a8,
+                &glib::Bytes::from_owned(rgba),
+                w as usize * 4,
+            ),
+            delay,
+        })
+        .collect()
+}
+
+/// Whether a picture file moves: a GIF with more than one frame, an APNG,
+/// or an animated WebP. Only its start is read.
+pub fn is_animated(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(64 * 1024);
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    if file.take(64 * 1024).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    let find = |needle: &[u8]| head.windows(needle.len()).position(|w| w == needle);
+    if head.starts_with(b"GIF8") {
+        // Each frame has its own graphic control extension.
+        return head.windows(3).filter(|w| *w == b"\x21\xF9\x04").count() > 1;
+    }
+    if head.starts_with(b"\x89PNG") {
+        // APNG: an acTL chunk before the image data.
+        return match (find(b"acTL"), find(b"IDAT")) {
+            (Some(a), Some(d)) => a < d,
+            (Some(_), None) => true,
+            _ => false,
+        };
+    }
+    head.len() > 20 && &head[..4] == b"RIFF" && &head[8..16] == b"WEBPVP8X" && head[20] & 0x02 != 0
+}
+
+/// The picture, moving over and over once decoded (off the main thread),
+/// for showing what's about to be sent.
+pub fn looping(path: &std::path::Path) -> gtk::Picture {
+    let picture = gtk::Picture::builder()
+        .can_shrink(true)
+        .content_fit(gtk::ContentFit::Contain)
+        .height_request(220)
+        .css_classes(["attachment-picture"])
+        .build();
+    let path = path.to_string_lossy().into_owned();
+    let weak = picture.downgrade();
+    glib::spawn_future_local(async move {
+        let Ok(Ok(raw)) = gtk::gio::spawn_blocking(move || decode(&path)).await else {
+            return;
+        };
+        let frames = Rc::new(textures(raw));
+        let index = Rc::new(Cell::new(0usize));
+        fn step(weak: glib::WeakRef<gtk::Picture>, frames: Rc<Vec<Frame>>, index: Rc<Cell<usize>>) {
+            // Stops once the picture is gone.
+            let Some(picture) = weak.upgrade() else {
+                return;
+            };
+            let frame = &frames[index.get() % frames.len()];
+            picture.set_paintable(Some(&frame.texture));
+            index.set(index.get() + 1);
+            let delay = frame.delay;
+            glib::timeout_add_local_once(delay, move || step(weak, frames, index));
+        }
+        step(weak, frames, index);
+    });
+    picture
+}
+
 /// The thumbnail with a play button over it; `open` runs on a click while
 /// it isn't playing.
 pub fn player(thumbnail: &str, path: &str, open: impl Fn() + 'static) -> gtk::Widget {
@@ -139,20 +214,7 @@ pub fn player(thumbnail: &str, path: &str, open: impl Fn() + 'static) -> gtk::Wi
                 let decoded = gtk::gio::spawn_blocking(move || decode(&path)).await;
                 match decoded {
                     Ok(Ok(raw)) => {
-                        let list: Vec<Frame> = raw
-                            .into_iter()
-                            .map(|(w, h, rgba, delay)| Frame {
-                                texture: gdk::MemoryTexture::new(
-                                    w as i32,
-                                    h as i32,
-                                    gdk::MemoryFormat::R8g8b8a8,
-                                    &glib::Bytes::from_owned(rgba),
-                                    w as usize * 4,
-                                ),
-                                delay,
-                            })
-                            .collect();
-                        let list = Rc::new(list);
+                        let list = Rc::new(textures(raw));
                         *frames.borrow_mut() = Some(list.clone());
                         run(list);
                     }

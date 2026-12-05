@@ -66,6 +66,17 @@ impl Outgoing {
         }
     }
 
+    /// Its kind, looking inside a picture to see whether it moves (reads
+    /// the file: not on the window's thread).
+    fn sniffed_kind(&self) -> Kind {
+        match self.kind() {
+            Kind::Photo | Kind::Picture if crate::animation::is_animated(&self.path) => {
+                Kind::Moving
+            }
+            kind => kind,
+        }
+    }
+
     fn size(&self) -> u64 {
         std::fs::metadata(&self.path).map_or(0, |m| m.len())
     }
@@ -81,8 +92,11 @@ impl Outgoing {
 enum Kind {
     /// A still picture that shrinking helps.
     Photo,
-    /// A picture that may move: shown, never shrunk.
+    /// A picture that may move, by its name ([`Kind::Moving`] if it does,
+    /// once looked at); never shrunk.
     Picture,
+    /// A picture that moves: shown moving, never shrunk.
+    Moving,
     Video,
     Audio,
     Other,
@@ -123,7 +137,7 @@ pub fn offer(window: &Rc<Window>, proxy: ConversationProxy<'static>, files: Vec<
             .unwrap_or(true);
         let sizes: Vec<(Kind, u64)> = {
             let files = files.clone();
-            blocking(move || files.iter().map(|f| (f.kind(), f.size())).collect())
+            blocking(move || files.iter().map(|f| (f.sniffed_kind(), f.size())).collect())
                 .await
                 .unwrap_or_default()
         };
@@ -160,9 +174,10 @@ fn ask(
     let ask = adw::AlertDialog::new(Some(&heading), body.as_deref());
     let extra = gtk::Box::new(gtk::Orientation::Vertical, 12);
     let mut shown = false;
-    if let [one] = files.as_slice() {
-        shown = one.kind() != Kind::Other;
-        match one.kind() {
+    if let ([one], [(kind, _)]) = (files.as_slice(), sizes) {
+        shown = *kind != Kind::Other;
+        match kind {
+            Kind::Moving => extra.append(&crate::animation::looping(&one.path)),
             Kind::Photo | Kind::Picture => extra.append(&picture_preview(&one.path)),
             Kind::Video => {
                 let video = gtk::Video::for_filename(Some(&one.path));
@@ -320,13 +335,23 @@ pub fn offer_texture(
     proxy: ConversationProxy<'static>,
     texture: gdk::Texture,
 ) {
-    let png = texture.save_to_png_bytes();
-    let file = new_temporary("Image", "png");
+    offer_bytes(window, proxy, texture.save_to_png_bytes().to_vec(), "png");
+}
+
+/// A pasted picture as it came (`ext` names its format), offered like any
+/// file.
+pub fn offer_bytes(
+    window: &Rc<Window>,
+    proxy: ConversationProxy<'static>,
+    data: Vec<u8>,
+    ext: &str,
+) {
+    let file = new_temporary("Image", ext);
     let weak = Rc::downgrade(window);
     glib::spawn_future_local(async move {
         let written = {
             let path = file.path.clone();
-            blocking(move || std::fs::write(&path, &png))
+            blocking(move || std::fs::write(&path, &data))
                 .await
                 .unwrap_or_else(|| Err(std::io::Error::other("stopped")))
         };

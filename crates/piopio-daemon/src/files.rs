@@ -482,11 +482,7 @@ pub fn compress_image(data: &[u8], name: &str) -> Option<(Vec<u8>, String)> {
         return None;
     }
     // Only its first frame would be kept.
-    if mime == "image/webp"
-        && image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(data))
-            .ok()?
-            .has_animation()
-    {
+    if animated_bytes(&data[..data.len().min(64 * 1024)]) {
         return None;
     }
     let mut image = decode_upright(data).ok()?;

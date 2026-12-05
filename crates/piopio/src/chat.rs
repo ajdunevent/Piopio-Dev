@@ -440,17 +440,44 @@ impl ChatPage {
         // Pasting a picture (raw image data, as from a screenshot) offers
         // to send it, as Dino does.
         let weak = Rc::downgrade(&this);
+        // Copied files are offered as they are, and a moving picture keeps
+        // its own format rather than becoming a still PNG.
         entry.view.connect_paste_clipboard(move |view| {
             let clipboard = view.clipboard();
-            if !clipboard
-                .formats()
-                .contains_type(gdk::Texture::static_type())
-            {
+            let formats = clipboard.formats();
+            let files = formats.contains_type(gdk::FileList::static_type());
+            let moving = ["image/gif", "image/webp", "image/apng"]
+                .into_iter()
+                .find(|m| formats.contain_mime_type(m));
+            if !files && moving.is_none() && !formats.contains_type(gdk::Texture::static_type()) {
                 return;
             }
             view.stop_signal_emission_by_name("paste-clipboard");
             let weak = weak.clone();
             glib::spawn_future_local(async move {
+                if files
+                    && let Ok(value) = clipboard
+                        .read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT)
+                        .await
+                    && let Ok(list) = value.get::<gdk::FileList>()
+                {
+                    let paths: Vec<_> = list.files().iter().filter_map(|f| f.path()).collect();
+                    if !paths.is_empty()
+                        && let Some(this) = weak.upgrade()
+                    {
+                        this.offer_files(paths);
+                        return;
+                    }
+                }
+                if let Some(mime) = moving
+                    && let Some(bytes) = read_clipboard(&clipboard, mime).await
+                    && let Some(this) = weak.upgrade()
+                    && let Some(window) = this.window.upgrade()
+                {
+                    let ext = mime.trim_start_matches("image/");
+                    attach::offer_bytes(&window, this.proxy.clone(), bytes, ext);
+                    return;
+                }
                 if let Ok(Some(texture)) = clipboard.read_texture_future().await
                     && let Some(this) = weak.upgrade()
                 {
@@ -2500,6 +2527,30 @@ impl ChatPage {
         });
         self.scroll_to_end();
     }
+}
+
+/// The clipboard's contents in one format, as bytes.
+async fn read_clipboard(clipboard: &gdk::Clipboard, mime: &str) -> Option<Vec<u8>> {
+    let (stream, _) = clipboard
+        .read_future(&[mime], glib::Priority::DEFAULT)
+        .await
+        .ok()?;
+    let mut out = Vec::new();
+    loop {
+        let chunk = stream
+            .read_bytes_future(64 * 1024, glib::Priority::DEFAULT)
+            .await
+            .ok()?;
+        if chunk.is_empty() {
+            break;
+        }
+        out.extend_from_slice(&chunk);
+        // No more than any server takes.
+        if out.len() > 100 * 1024 * 1024 {
+            return None;
+        }
+    }
+    Some(out)
 }
 
 /// Opens a downloaded file with the app the user chose for its type.
