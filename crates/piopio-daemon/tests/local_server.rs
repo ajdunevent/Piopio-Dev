@@ -314,7 +314,11 @@ async fn carbons_archive_and_restart() {
         let m = chat.get_messages("", 10).await.unwrap();
         (m.len() == 3
             && m.iter().any(|m| {
-                text(m, "body") == "While you were away" && text(m, "encryption") == "omemo2"
+                // Either OMEMO version: which one depends on which of
+                // Carol's device lists Dave's side had fetched, and other
+                // tests leave more of them on the server.
+                text(m, "body") == "While you were away"
+                    && matches!(text(m, "encryption").as_str(), "omemo" | "omemo2")
             }))
         .then_some(())
     })
