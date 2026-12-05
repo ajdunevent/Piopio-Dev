@@ -149,23 +149,34 @@ async fn reply_correct_react_retract() {
     );
 }
 
-/// Corrections while typing states change: each correction announces the
-/// change, and that once took the conversation's lock a second time,
-/// deadlocking behind a SetChatState queued in between (the window sends
-/// both when Enter ends an edit), so nothing in the conversation answered
-/// again.
+/// Corrections while typing states change, encrypted: each correction
+/// announces the change, and that once took the conversation's lock a
+/// second time, deadlocking behind a SetChatState queued in between (the
+/// window sends both when Enter ends an edit). And read back from the
+/// archive, our own corrections (their marker inside the OMEMO 2 envelope,
+/// which we can't open: we don't encrypt to ourselves) once became
+/// unreadable messages of their own.
 #[tokio::test]
 async fn correcting_while_typing() {
     if test_server().is_none() {
         eprintln!("PIOPIO_TEST_SERVER not set; skipping");
         return;
     }
+    // Hal has OMEMO devices, so what Gus sends him is encrypted.
+    let hal = TestDaemon::start().await.unwrap();
+    let (_, hal_account) = hal.add_local("hal").await;
+    common::wait_until_connected(&hal_account).await;
     let gus = TestDaemon::start().await.unwrap();
     let (_, account) = gus.add_local("gus").await;
     common::wait_until_connected(&account).await;
     let chat = gus
-        .conversation(account.start_chat("abe@localhost").await.unwrap())
+        .conversation(account.start_chat("hal@localhost").await.unwrap())
         .await;
+    wait_for(20, "Hal's devices", || async {
+        let e = chat.encryption().await.ok()?;
+        e.starts_with("omemo").then_some(())
+    })
+    .await;
     let id = chat.send("first try", HashMap::new()).await.unwrap();
     let all = async {
         for i in 0..30 {
@@ -180,6 +191,26 @@ async fn correcting_while_typing() {
     tokio::time::timeout(std::time::Duration::from_secs(60), all)
         .await
         .expect("the conversation stopped answering");
-    let newest = chat.get_messages("", 1).await.unwrap();
-    assert_eq!(text(&newest[0], "body"), "try 29");
+
+    // Restarted, Gus's daemon catches up from the archive, his corrections
+    // among what it reads.
+    let data = gus.data.clone();
+    gus.daemon().await.quit().await.unwrap();
+    drop((chat, account, gus));
+    let gus = TestDaemon::start_with(data).await.unwrap();
+    let accounts = gus.daemon().await.list_accounts().await.unwrap();
+    let account = gus.account(accounts[0].clone()).await;
+    common::wait_until_connected(&account).await;
+    let chat = gus
+        .conversation(gus.conversations(&accounts[0]).await[0].clone())
+        .await;
+    // Time for the archive to be read.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let all = chat.get_messages("", 50).await.unwrap();
+    let shown: Vec<_> = all
+        .iter()
+        .map(|m| (text(m, "body"), text(m, "encryption")))
+        .collect();
+    assert_eq!(shown.len(), 1, "only the message itself: {shown:?}");
+    assert_eq!(shown[0].0, "try 29");
 }

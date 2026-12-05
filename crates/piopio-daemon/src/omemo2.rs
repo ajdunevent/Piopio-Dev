@@ -356,6 +356,28 @@ pub async fn owner_of_device(
     None
 }
 
+/// Whether an OMEMO 2 `<encrypted/>` was sent by this very device: we
+/// never encrypt to ourselves, so we can't read it, but it was handled
+/// when sent.
+pub async fn sent_by_this_device(shared: &Shared, encrypted: &Element) -> bool {
+    let Some(sid) = sender_device(encrypted) else {
+        return false;
+    };
+    if shared
+        .store
+        .omemo_own_v(2, shared.account_id)
+        .await
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        return false;
+    }
+    with_own2(shared, |k| k.device_id)
+        .await
+        .is_ok_and(|own| own == sid)
+}
+
 /// The sending device of an OMEMO 2 `<encrypted/>`.
 pub fn sender_device(encrypted: &Element) -> Option<u32> {
     encrypted.get_child("header", NS)?.attr("sid")?.parse().ok()

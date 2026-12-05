@@ -628,6 +628,12 @@ async fn handle(
                 if !encrypted.has_child("payload", crate::omemo2::NS) {
                     return;
                 }
+                // Our own, read back (from the archive, say): stored when
+                // sent, or an edit, reaction or deletion applied then, whose
+                // marker is inside the envelope; never a message of its own.
+                if outgoing && crate::omemo2::sent_by_this_device(session, &encrypted).await {
+                    return;
+                }
                 tracing::info!(
                     %peer,
                     %sender,
@@ -949,6 +955,12 @@ async fn handle_room(
             }
             crate::omemo2::Opened::Other(crate::omemo::Decrypted::Failed(why)) => {
                 if !has_payload {
+                    return;
+                }
+                // Our own, reflected back by the room: an edit, reaction or
+                // deletion (its marker inside the envelope) was applied when
+                // sent.
+                if crate::omemo2::sent_by_this_device(session, &encrypted).await {
                     return;
                 }
                 tracing::info!(%room, "an OMEMO 2 message could not be decrypted: {why}");

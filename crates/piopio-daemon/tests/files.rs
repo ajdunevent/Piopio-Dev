@@ -327,10 +327,12 @@ async fn compressed_to_fit() {
             .await
             .ok()?
             .into_iter()
-            .find(|m| text(m, "id") == id && !text(m, "body").is_empty())
+            // Uploaded and its link sent: the state follows the link.
+            .find(|m| {
+                text(m, "id") == id && !text(m, "body").is_empty() && text(m, "state") == "sent"
+            })
     })
     .await;
     assert_eq!(text(&m, "file-name"), "noise.jpg");
     assert_eq!(text(&m, "file-mime"), "image/jpeg");
-    assert_eq!(text(&m, "state"), "sent", "{m:?}");
 }
