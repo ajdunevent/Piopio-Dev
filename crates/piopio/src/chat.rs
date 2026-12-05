@@ -137,7 +137,7 @@ pub struct ChatPage {
     search_serial: Cell<u32>,
     /// Pictures and videos shown, each with its thumbnail's size, sized
     /// again when the conversation's width changes; and that width.
-    thumbs: RefCell<Vec<(glib::WeakRef<gtk::Widget>, (i32, i32))>>,
+    thumbs: RefCell<Vec<Thumb>>,
     width: Cell<i32>,
 }
 
@@ -2781,6 +2781,9 @@ fn shown_kind(m: &Dict) -> &'static str {
         "Image"
     }
 }
+
+/// A picture or video shown, and its thumbnail's size.
+type Thumb = (glib::WeakRef<gtk::Widget>, (i32, i32));
 
 /// The least room a hidden picture's placeholder takes, for its words.
 const HIDDEN_MIN: (i32, i32) = (130, 100);
