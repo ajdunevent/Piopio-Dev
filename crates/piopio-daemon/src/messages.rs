@@ -46,6 +46,11 @@ const MAX_CATCH_UP_PAGES: usize = 50;
 #[derive(Default)]
 pub struct Conversations {
     by_peer: Mutex<HashMap<String, (i64, OwnedObjectPath)>>,
+    /// Each exported conversation's object, kept from when it was
+    /// exported: zbus's lookup takes the object's lock for a moment, which
+    /// waits (and, from inside one of the conversation's own methods,
+    /// deadlocks) behind any caller queued to change it.
+    objects: std::sync::Mutex<HashMap<OwnedObjectPath, InterfaceRef<ConversationObject>>>,
 }
 
 impl Conversations {
@@ -124,6 +129,18 @@ impl Conversations {
             our_state: String::new(),
         };
         session.bus.object_server().at(&path, object).await?;
+        // Nobody else knows it yet, so this finds it at once.
+        if let Ok(iface) = session
+            .bus
+            .object_server()
+            .interface::<_, ConversationObject>(&path)
+            .await
+        {
+            self.objects
+                .lock()
+                .expect("not poisoned")
+                .insert(path.clone(), iface);
+        }
         if is_room {
             crate::rooms::export(session, id, path.clone(), &peer).await;
         }
@@ -143,6 +160,7 @@ impl Conversations {
             crate::rooms::forget(session, &room).await;
         }
         crate::rooms::unexport(session, &path).await;
+        self.objects.lock().expect("not poisoned").remove(&path);
         let _ = session
             .bus
             .object_server()
@@ -160,6 +178,7 @@ impl Conversations {
 
     pub async fn unexport_all(&self, shared: &Shared) {
         for (_, (_, path)) in self.by_peer.lock().await.drain() {
+            self.objects.lock().expect("not poisoned").remove(&path);
             crate::rooms::unexport(shared, &path).await;
             let _ = shared
                 .bus
@@ -174,24 +193,21 @@ impl Conversations {
         let Some((_, path)) = self.by_peer.lock().await.get(jid).cloned() else {
             return;
         };
-        let Ok(iface) = shared
-            .bus
-            .object_server()
-            .interface::<_, ConversationObject>(&path)
-            .await
-        else {
+        let Some(iface) = self.iface(shared, &path).await else {
             return;
         };
-        let mut object = iface.get_mut().await;
         let title = if name.is_empty() {
             jid.to_owned()
         } else {
             name.to_owned()
         };
-        if object.title != title {
-            object.title = title;
-            let _ = object.title_changed(iface.signal_emitter()).await;
-        }
+        later(iface, move |iface| async move {
+            let mut object = iface.get_mut().await;
+            if object.title != title {
+                object.title = title;
+                let _ = object.title_changed(iface.signal_emitter()).await;
+            }
+        });
     }
 
     /// The peer started or stopped typing.
@@ -200,11 +216,14 @@ impl Conversations {
             return;
         };
         if let Some(iface) = self.iface(shared, &path).await {
-            let mut object = iface.get_mut().await;
-            if object.peer_state != state {
-                object.peer_state = state.to_owned();
-                let _ = object.peer_state_changed(iface.signal_emitter()).await;
-            }
+            let state = state.to_owned();
+            later(iface, move |iface| async move {
+                let mut object = iface.get_mut().await;
+                if object.peer_state != state {
+                    object.peer_state = state;
+                    let _ = object.peer_state_changed(iface.signal_emitter()).await;
+                }
+            });
         }
     }
 
@@ -214,8 +233,10 @@ impl Conversations {
             return;
         };
         if let Some(iface) = self.iface(shared, &path).await {
-            let object = iface.get().await;
-            let _ = object.peer_features_changed(iface.signal_emitter()).await;
+            later(iface, |iface| async move {
+                let object = iface.get().await;
+                let _ = object.peer_features_changed(iface.signal_emitter()).await;
+            });
         }
     }
 
@@ -225,8 +246,10 @@ impl Conversations {
             return;
         };
         if let Some(iface) = self.iface(shared, &path).await {
-            let object = iface.get().await;
-            let _ = object.blocked_changed(iface.signal_emitter()).await;
+            later(iface, |iface| async move {
+                let object = iface.get().await;
+                let _ = object.blocked_changed(iface.signal_emitter()).await;
+            });
         }
     }
 
@@ -242,13 +265,15 @@ impl Conversations {
             .collect();
         for path in paths {
             if let Some(iface) = self.iface(shared, &path).await {
-                let object = iface.get().await;
-                let _ = object
-                    .chat_states_enabled_changed(iface.signal_emitter())
-                    .await;
-                let _ = object
-                    .receipts_enabled_changed(iface.signal_emitter())
-                    .await;
+                later(iface, |iface| async move {
+                    let object = iface.get().await;
+                    let _ = object
+                        .chat_states_enabled_changed(iface.signal_emitter())
+                        .await;
+                    let _ = object
+                        .receipts_enabled_changed(iface.signal_emitter())
+                        .await;
+                });
             }
         }
     }
@@ -259,8 +284,10 @@ impl Conversations {
             return;
         };
         if let Some(iface) = self.iface(shared, &path).await {
-            let object = iface.get().await;
-            let _ = object.avatar_changed(iface.signal_emitter()).await;
+            later(iface, |iface| async move {
+                let object = iface.get().await;
+                let _ = object.avatar_changed(iface.signal_emitter()).await;
+            });
         }
     }
 
@@ -270,23 +297,50 @@ impl Conversations {
             return;
         };
         if let Some(iface) = self.iface(shared, &path).await {
-            let object = iface.get().await;
-            let _ = object.encryption_changed(iface.signal_emitter()).await;
+            later(iface, |iface| async move {
+                let object = iface.get().await;
+                let _ = object.encryption_changed(iface.signal_emitter()).await;
+            });
         }
     }
 
-    async fn iface(
+    pub(crate) async fn iface(
         &self,
         shared: &Shared,
         path: &OwnedObjectPath,
     ) -> Option<InterfaceRef<ConversationObject>> {
-        shared
-            .bus
-            .object_server()
-            .interface::<_, ConversationObject>(path)
-            .await
-            .ok()
+        let kept = self
+            .objects
+            .lock()
+            .expect("not poisoned")
+            .get(path)
+            .cloned();
+        match kept {
+            Some(iface) => Some(iface),
+            None => shared
+                .bus
+                .object_server()
+                .interface::<_, ConversationObject>(path)
+                .await
+                .ok(),
+        }
     }
+}
+
+/// Works on a conversation's object in a task of its own, not waiting for
+/// it here.
+///
+/// The caller may be inside one of the conversation's own D-Bus methods,
+/// which hold its lock for reading (Correct, while it sends and OMEMO
+/// learns of new devices, say). Taking the lock again from there waits
+/// behind any caller queued to write in between (SetChatState as typing
+/// stops), who waits for the first: nothing moves again.
+fn later<F, Fut>(iface: InterfaceRef<ConversationObject>, work: F)
+where
+    F: FnOnce(InterfaceRef<ConversationObject>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    tokio::spawn(work(iface));
 }
 
 /// Where a message came from.

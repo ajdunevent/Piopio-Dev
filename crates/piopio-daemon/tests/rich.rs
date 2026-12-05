@@ -148,3 +148,38 @@ async fn reply_correct_react_retract() {
         "history is gone"
     );
 }
+
+/// Corrections while typing states change: each correction announces the
+/// change, and that once took the conversation's lock a second time,
+/// deadlocking behind a SetChatState queued in between (the window sends
+/// both when Enter ends an edit), so nothing in the conversation answered
+/// again.
+#[tokio::test]
+async fn correcting_while_typing() {
+    if test_server().is_none() {
+        eprintln!("PIOPIO_TEST_SERVER not set; skipping");
+        return;
+    }
+    let gus = TestDaemon::start().await.unwrap();
+    let (_, account) = gus.add_local("gus").await;
+    common::wait_until_connected(&account).await;
+    let chat = gus
+        .conversation(account.start_chat("abe@localhost").await.unwrap())
+        .await;
+    let id = chat.send("first try", HashMap::new()).await.unwrap();
+    let all = async {
+        for i in 0..30 {
+            let state = if i % 2 == 0 { "composing" } else { "active" };
+            let body = format!("try {i}");
+            let (typing, corrected) =
+                tokio::join!(chat.set_chat_state(state), chat.correct(&id, &body));
+            typing.unwrap();
+            corrected.unwrap();
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(60), all)
+        .await
+        .expect("the conversation stopped answering");
+    let newest = chat.get_messages("", 1).await.unwrap();
+    assert_eq!(text(&newest[0], "body"), "try 29");
+}

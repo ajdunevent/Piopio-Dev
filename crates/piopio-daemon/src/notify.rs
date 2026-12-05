@@ -206,12 +206,7 @@ struct Info {
 }
 
 async fn info(session: &Session, conversation: &OwnedObjectPath) -> Option<Info> {
-    let iface = session
-        .bus
-        .object_server()
-        .interface::<_, crate::messages::ConversationObject>(conversation)
-        .await
-        .ok()?;
+    let iface = session.conversations.iface(session, conversation).await?;
     let (id, unread, room, peer) = iface.get().await.notification_info();
     Some(Info {
         id,
@@ -382,12 +377,7 @@ async fn show(session: &Session, id: &str, notification: HashMap<&str, Value<'_>
 }
 
 async fn style(session: &Session, conversation: &OwnedObjectPath) -> Option<Style> {
-    let iface = session
-        .bus
-        .object_server()
-        .interface::<_, crate::messages::ConversationObject>(conversation)
-        .await
-        .ok()?;
+    let iface = session.conversations.iface(session, conversation).await?;
     Some(iface.get().await.notification_style())
 }
 
