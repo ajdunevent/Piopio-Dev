@@ -84,7 +84,8 @@ async fn contact_features() {
 }
 
 /// The password can be changed (the server lists jabber:iq:register), and
-/// the new one is used from then on.
+/// the new one is used from then on. Its own account ("fay"), as the old
+/// password no longer works afterwards.
 #[tokio::test]
 async fn change_password() {
     if test_server().is_none() {
@@ -92,7 +93,7 @@ async fn change_password() {
         return;
     }
     let dot = TestDaemon::start().await.unwrap();
-    let (_, account) = dot.add_local("dot").await;
+    let (_, account) = dot.add_local("fay").await;
     common::wait_until_connected(&account).await;
     wait_for(20, "the server's features", || async {
         let f = account.server_features().await.unwrap();
