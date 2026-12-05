@@ -3,9 +3,10 @@
 //! links for files shared in encrypted conversations (XEP-0454), as
 //! Conversations, Dino, Gajim, Monal and Converse.js do.
 //!
-//! Received files are downloaded into the data directory (pictures
-//! automatically, other files when asked), and pictures get a thumbnail
-//! here so the UI never decodes a full-size image.
+//! Received files are downloaded into the data directory (automatically
+//! up to the size chosen in the preferences, larger ones when asked), and
+//! pictures and videos get a thumbnail here so the UI never decodes a
+//! full-size image.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -29,8 +30,13 @@ use crate::store::{AttachmentRow, MessageRow};
 
 const UPLOAD: &str = "urn:xmpp:http:upload:0";
 pub const OOB: &str = "jabber:x:oob";
-/// Pictures up to this size are fetched without asking.
-const AUTO_DOWNLOAD_LIMIT: u64 = 10 * 1024 * 1024;
+/// Received files up to this size are fetched without asking; None for
+/// none.
+fn auto_download_limit() -> Option<u64> {
+    let mb =
+        crate::settings::get().map_or(crate::settings::AUTO_DOWNLOAD_MB, |s| s.auto_download_mb());
+    (mb > 0).then(|| (mb as u64 * 1_000_000).min(MAX_FILE))
+}
 /// The largest file we fetch or send at all.
 pub const MAX_FILE: u64 = 512 * 1024 * 1024;
 const THUMBNAIL_SIZE: u32 = 480;
@@ -286,7 +292,8 @@ async fn save(session: &Session, conversation: i64, a: &AttachmentRow) {
 // --- receiving -------------------------------------------------------------
 
 /// A stored message turned out to share a file: record it, and fetch it
-/// if it is a picture.
+/// if it isn't larger than the preferences allow (it stays to fetch when
+/// asked, then).
 pub async fn received(session: &Session, conversation: i64, row: &MessageRow, url: String) {
     let name = name_of(&url);
     let mime = mime_of(&name).to_owned();
@@ -302,9 +309,9 @@ pub async fn received(session: &Session, conversation: i64, row: &MessageRow, ur
         hidden: None,
     };
     save(session, conversation, &a).await;
-    if is_picture(&mime) {
+    if let Some(limit) = auto_download_limit() {
         let session = session.clone();
-        tokio::spawn(async move { download(&session, conversation, a, AUTO_DOWNLOAD_LIMIT).await });
+        tokio::spawn(async move { download(&session, conversation, a, limit).await });
     }
 }
 

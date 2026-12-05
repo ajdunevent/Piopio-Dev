@@ -232,6 +232,21 @@ impl Daemon {
         }
     }
 
+    /// Received files up to this many MB download without asking (0:
+    /// none). Writable.
+    #[zbus(property)]
+    fn auto_download_limit(&self) -> u32 {
+        crate::settings::get().map_or(crate::settings::AUTO_DOWNLOAD_MB, |s| s.auto_download_mb())
+    }
+
+    #[zbus(property)]
+    async fn set_auto_download_limit(&mut self, mb: u32) {
+        if let Some(s) = crate::settings::get() {
+            s.set_auto_download_mb(mb.min((crate::files::MAX_FILE / 1_000_000) as u32))
+                .await;
+        }
+    }
+
     /// Whether a large photo is shrunk before it's sent: the last choice
     /// made when sending one, on at first. Writable.
     #[zbus(property)]

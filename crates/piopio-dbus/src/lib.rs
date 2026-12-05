@@ -83,6 +83,12 @@ pub trait Daemon {
     #[zbus(property)]
     fn set_hide_images(&self, on: bool) -> zbus::Result<()>;
 
+    /// Received files up to this many MB download without asking (0: none).
+    #[zbus(property)]
+    fn auto_download_limit(&self) -> zbus::Result<u32>;
+    #[zbus(property)]
+    fn set_auto_download_limit(&self, mb: u32) -> zbus::Result<()>;
+
     /// Shrink large photos before sending: the last choice made.
     #[zbus(property)]
     fn compress_images(&self) -> zbus::Result<bool>;

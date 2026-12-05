@@ -2,6 +2,7 @@
 //! typing notifications and read receipts (which conversations can override
 //! in their details), and blocked contacts.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -142,7 +143,38 @@ fn build(
         .active(window.hide_images.get())
         .build();
     pictures.add(&hide_images);
+    let auto_download = adw::SpinRow::builder()
+        .title("Download Files Automatically")
+        .subtitle("Up to this size, in MB; larger ones when you ask. 0 for none.")
+        .adjustment(&gtk::Adjustment::new(20.0, 0.0, 500.0, 5.0, 50.0, 0.0))
+        .digits(0)
+        .numeric(true)
+        .build();
+    pictures.add(&auto_download);
     page.add(&pictures);
+    {
+        // Filled in from the daemon, then changes go back to it.
+        let loaded = Rc::new(Cell::new(false));
+        let (d, row, l) = (daemon.clone(), auto_download.clone(), loaded.clone());
+        glib::spawn_future_local(async move {
+            if let Ok(mb) = run(async move { d.auto_download_limit().await }).await {
+                row.set_value(mb as f64);
+            }
+            l.set(true);
+        });
+        let (d, w) = (daemon.clone(), window.clone());
+        auto_download.connect_value_notify(move |row| {
+            if !loaded.get() {
+                return;
+            }
+            let (d, mb, w) = (d.clone(), row.value() as u32, w.clone());
+            glib::spawn_future_local(async move {
+                if let Err(e) = run(async move { d.set_auto_download_limit(mb).await }).await {
+                    w.toast(&client::explain(&e));
+                }
+            });
+        });
+    }
     {
         let (d, w) = (daemon.clone(), window.clone());
         hide_images.connect_active_notify(move |row| {

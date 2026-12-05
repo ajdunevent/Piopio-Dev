@@ -118,6 +118,13 @@ async fn encrypted_picture_and_room_file() {
     };
     joined(&alice, alice_room.inner().path().to_owned().into()).await;
     joined(&bob, bob_room.inner().path().to_owned().into()).await;
+    // Alice downloads nothing by herself for now.
+    alice
+        .daemon()
+        .await
+        .set_auto_download_limit(0)
+        .await
+        .unwrap();
     let mut notes = tempfile::tempfile().unwrap();
     notes.write_all(b"bring binoculars").unwrap();
     use std::io::Seek;
@@ -139,7 +146,7 @@ async fn encrypted_picture_and_room_file() {
     assert_eq!(
         text(&remote, "file-state"),
         "remote",
-        "only pictures come by themselves"
+        "nothing comes by itself with the limit at 0"
     );
     alice_room
         .download_file(&text(&remote, "id"))
@@ -154,6 +161,28 @@ async fn encrypted_picture_and_room_file() {
     assert_eq!(
         std::fs::read(text(&done, "file-path")).unwrap(),
         b"bring binoculars"
+    );
+
+    // Within the limit (20 MB unless changed), any file comes by itself.
+    let alice_daemon = alice.daemon().await;
+    alice_daemon.set_auto_download_limit(20).await.unwrap();
+    assert_eq!(alice_daemon.auto_download_limit().await.unwrap(), 20);
+    let mut more = tempfile::tempfile().unwrap();
+    more.write_all(b"and a flask").unwrap();
+    more.rewind().unwrap();
+    bob_room
+        .send_file(zbus::zvariant::Fd::from(&more), "more.txt", HashMap::new())
+        .await
+        .unwrap();
+    let came = wait_for(30, "more.txt to download by itself", || async {
+        let m = alice_room.get_messages("", 50).await.unwrap();
+        m.into_iter()
+            .find(|m| text(m, "file-name") == "more.txt" && text(m, "file-state") == "done")
+    })
+    .await;
+    assert_eq!(
+        std::fs::read(text(&came, "file-path")).unwrap(),
+        b"and a flask"
     );
 }
 
