@@ -145,7 +145,7 @@ fn build(
     pictures.add(&hide_images);
     let auto_download = adw::SpinRow::builder()
         .title("Download Files Automatically")
-        .subtitle("Up to this size, in MB; larger ones when you ask. 0 for none.")
+        .subtitle("Up to this size, in MB. 0 for none.")
         .adjustment(&gtk::Adjustment::new(20.0, 0.0, 500.0, 5.0, 50.0, 0.0))
         .digits(0)
         .numeric(true)

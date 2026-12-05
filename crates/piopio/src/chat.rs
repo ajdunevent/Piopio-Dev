@@ -135,6 +135,10 @@ pub struct ChatPage {
     results: gtk::ListBox,
     /// Counts searches, so a slow answer to an older one is dropped.
     search_serial: Cell<u32>,
+    /// Pictures and videos shown, each with its thumbnail's size, sized
+    /// again when the conversation's width changes; and that width.
+    thumbs: RefCell<Vec<(glib::WeakRef<gtk::Widget>, (i32, i32))>>,
+    width: Cell<i32>,
 }
 
 impl ChatPage {
@@ -421,7 +425,24 @@ impl ChatPage {
             content,
             results: results.clone(),
             search_serial: Cell::new(0),
+            thumbs: RefCell::default(),
+            width: Cell::new(0),
         });
+        // Pictures take their room from the conversation's width.
+        {
+            let weak = Rc::downgrade(&this);
+            this.scroller
+                .hadjustment()
+                .connect_page_size_notify(move |_| {
+                    let weak = weak.clone();
+                    // Once the history has its new width.
+                    glib::idle_add_local_once(move || {
+                        if let Some(this) = weak.upgrade() {
+                            this.refit();
+                        }
+                    });
+                });
+        }
         this.connect_search();
 
         let weak = Rc::downgrade(&this);
@@ -1840,6 +1861,71 @@ impl ChatPage {
         column.upcast()
     }
 
+    /// The conversation's width, as the history has it.
+    fn room(&self) -> i32 {
+        match self.messages.width() {
+            w if w > 0 => w,
+            _ => 360,
+        }
+    }
+
+    /// How large a thumbnail of `size` shows: its own shape, no wider than
+    /// half the conversation's width nor taller than two thirds of it, and
+    /// never larger than it is.
+    fn fit(&self, (w, h): (i32, i32)) -> (i32, i32) {
+        let room = self.room() as f64;
+        let (w, h) = (w.max(1) as f64, h.max(1) as f64);
+        let scale = (room * 0.5 / w).min(room * 0.66 / h).min(1.0);
+        ((w * scale).round() as i32, (h * scale).round() as i32)
+    }
+
+    /// The thumbnail's own size, read from its file's header.
+    fn thumb_size(thumbnail: &str) -> (i32, i32) {
+        image::image_dimensions(thumbnail)
+            .map(|(w, h)| (w as i32, h as i32))
+            .unwrap_or((4, 3))
+    }
+
+    /// A picture (or what holds one) limited to its fitted width; its
+    /// height follows from its shape.
+    fn sized(self: &Rc<Self>, child: &impl IsA<gtk::Widget>, size: (i32, i32)) -> gtk::Widget {
+        let (w, _) = self.fit(size);
+        let clamp = adw::Clamp::builder()
+            .maximum_size(w)
+            .tightening_threshold(w)
+            .child(child)
+            .halign(gtk::Align::Start)
+            .build();
+        self.thumbs
+            .borrow_mut()
+            .push((clamp.upcast_ref::<gtk::Widget>().downgrade(), size));
+        clamp.upcast()
+    }
+
+    /// Fits every picture again, after the width changed.
+    fn refit(self: &Rc<Self>) {
+        let room = self.room();
+        if room == self.width.replace(room) {
+            return;
+        }
+        self.thumbs
+            .borrow_mut()
+            .retain(|(w, _)| w.upgrade().is_some());
+        let thumbs = self.thumbs.borrow().clone();
+        for (widget, size) in thumbs {
+            let Some(widget) = widget.upgrade() else {
+                continue;
+            };
+            let (w, h) = self.fit(size);
+            if let Some(clamp) = widget.downcast_ref::<adw::Clamp>() {
+                clamp.set_maximum_size(w);
+                clamp.set_tightening_threshold(w);
+            } else {
+                widget.set_size_request(w.max(HIDDEN_MIN.0), h.max(HIDDEN_MIN.1));
+            }
+        }
+    }
+
     /// A shared file: the picture's thumbnail, or a row with the file's
     /// name and a button to download or open it.
     fn attachment(self: &Rc<Self>, m: &Dict) -> gtk::Widget {
@@ -1848,8 +1934,9 @@ impl ChatPage {
         let path = text(m, "file-path");
         let thumbnail = text(m, "file-thumbnail");
         let name = text(m, "file-name");
+        let size = Self::thumb_size(&thumbnail);
         if !thumbnail.is_empty() && !path.is_empty() && self.picture_hidden(m) {
-            return self.hidden_picture(&id, &name, shown_kind(m));
+            return self.hidden_picture(&id, &name, shown_kind(m), size);
         }
         // A frame from the video, with a play button; it plays in the
         // video player.
@@ -1857,7 +1944,6 @@ impl ChatPage {
             let picture = gtk::Picture::for_filename(&thumbnail);
             picture.set_can_shrink(true);
             picture.set_content_fit(gtk::ContentFit::Cover);
-            picture.set_size_request(PICTURE_WIDTH, PICTURE_HEIGHT);
             picture.add_css_class("attachment-picture");
             let play = gtk::Button::builder()
                 .icon_name("media-playback-start-symbolic")
@@ -1875,26 +1961,25 @@ impl ChatPage {
             let p = path.clone();
             click.connect_released(move |_, _, _, _| open_file(&p));
             picture.add_controller(click);
-            return overlay.upcast();
+            return self.sized(&overlay, size);
         }
         if !thumbnail.is_empty() && !path.is_empty() && flag(m, "file-animated") {
             let p = path.clone();
             let player = crate::animation::player(&thumbnail, &path, move || open_file(&p));
             player.set_tooltip_text(Some(&name));
-            return player;
+            return self.sized(&player, size);
         }
         if !thumbnail.is_empty() {
             let picture = gtk::Picture::for_filename(&thumbnail);
             picture.set_can_shrink(true);
             picture.set_content_fit(gtk::ContentFit::Cover);
-            picture.set_size_request(PICTURE_WIDTH, PICTURE_HEIGHT);
             picture.add_css_class("attachment-picture");
             picture.set_tooltip_text(Some(&name));
             let click = gtk::GestureClick::new();
             let p = path.clone();
             click.connect_released(move |_, _, _, _| open_file(&p));
             picture.add_controller(click);
-            return picture.upcast();
+            return self.sized(&picture, size);
         }
         let row = gtk::Box::builder()
             .spacing(8)
@@ -1978,7 +2063,13 @@ impl ChatPage {
 
     /// A hidden picture's stand-in; a click shows the picture (it doesn't
     /// open it).
-    fn hidden_picture(self: &Rc<Self>, id: &str, name: &str, kind: &str) -> gtk::Widget {
+    fn hidden_picture(
+        self: &Rc<Self>,
+        id: &str,
+        name: &str,
+        kind: &str,
+        size: (i32, i32),
+    ) -> gtk::Widget {
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
@@ -2005,10 +2096,16 @@ impl ChatPage {
         let button = gtk::Button::builder()
             .child(&content)
             .tooltip_text(name)
-            .width_request(PICTURE_WIDTH)
-            .height_request(PICTURE_HEIGHT)
             .css_classes(["hidden-picture"])
+            .halign(gtk::Align::Start)
             .build();
+        // The room the picture takes, so hiding it moves nothing (but
+        // enough for its words).
+        let (w, h) = self.fit(size);
+        button.set_size_request(w.max(HIDDEN_MIN.0), h.max(HIDDEN_MIN.1));
+        self.thumbs
+            .borrow_mut()
+            .push((button.upcast_ref::<gtk::Widget>().downgrade(), size));
         let (weak, id) = (Rc::downgrade(self), id.to_owned());
         button.connect_clicked(move |_| {
             if let Some(this) = weak.upgrade() {
@@ -2685,9 +2782,8 @@ fn shown_kind(m: &Dict) -> &'static str {
     }
 }
 
-/// The size pictures show at in a conversation; they open full size.
-pub(crate) const PICTURE_WIDTH: i32 = 140;
-pub(crate) const PICTURE_HEIGHT: i32 = 105;
+/// The least room a hidden picture's placeholder takes, for its words.
+const HIDDEN_MIN: (i32, i32) = (130, 100);
 
 fn text(dict: &Dict, key: &str) -> String {
     dict.get(key)
