@@ -433,15 +433,22 @@ async fn store_file(
     let path = dir.join(format!("{message}-{}", sanitize(name)));
     let thumb = dir.join("thumbnails").join(format!("{message}.png"));
     let picture = is_picture(mime);
+    let video = mime.starts_with("video/");
     tokio::task::spawn_blocking(move || -> anyhow::Result<(String, String)> {
         std::fs::create_dir_all(dir.join("thumbnails"))?;
         std::fs::write(&path, &data)?;
         let mut thumbnail = String::new();
-        if picture {
-            match make_thumbnail(&data, &thumb) {
-                Ok(()) => thumbnail = thumb.to_string_lossy().into_owned(),
-                Err(e) => tracing::info!("no thumbnail: {e}"),
-            }
+        let made = if picture {
+            Some(make_thumbnail(&data, &thumb))
+        } else if video {
+            Some(video_thumbnail(&path, &thumb))
+        } else {
+            None
+        };
+        match made {
+            Some(Ok(())) => thumbnail = thumb.to_string_lossy().into_owned(),
+            Some(Err(e)) => tracing::info!("no thumbnail: {e}"),
+            None => {}
         }
         Ok((path.to_string_lossy().into_owned(), thumbnail))
     })
@@ -452,6 +459,86 @@ fn make_thumbnail(data: &[u8], to: &Path) -> anyhow::Result<()> {
     let image = decode_upright(data)?;
     let small = image.thumbnail(THUMBNAIL_SIZE, THUMBNAIL_SIZE);
     small.save_with_format(to, image::ImageFormat::Png)?;
+    Ok(())
+}
+
+/// How long a video gets to show a frame for its thumbnail.
+const VIDEO_TIMEOUT: u64 = 10;
+
+/// A frame from early in a video (a second in, or a tenth of the way for
+/// a short one, past any black start), saved like a picture's thumbnail.
+pub(crate) fn video_thumbnail(video: &Path, to: &Path) -> anyhow::Result<()> {
+    use gstreamer as gst;
+    use gstreamer::prelude::*;
+    use gstreamer_video::prelude::*;
+    gst::init()?;
+    let location = video.to_string_lossy().replace('"', "\\\"");
+    let pipeline = gst::parse::launch(&format!(
+        "filesrc location=\"{location}\" ! decodebin ! videoconvert ! videoflip video-direction=auto \
+         ! videoscale ! video/x-raw,format=RGB,pixel-aspect-ratio=1/1 \
+         ! appsink name=sink sync=false"
+    ))?
+    .downcast::<gst::Pipeline>()
+    .map_err(|_| anyhow::anyhow!("not a pipeline"))?;
+    // Stopped however this ends.
+    struct Stop(gst::Pipeline);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = self.0.set_state(gst::State::Null);
+        }
+    }
+    let pipeline = Stop(pipeline);
+    let pipeline = &pipeline.0;
+    let bus = pipeline.bus().ok_or_else(|| anyhow::anyhow!("no bus"))?;
+    let wait = || -> anyhow::Result<()> {
+        let msg = bus
+            .timed_pop_filtered(
+                gst::ClockTime::from_seconds(VIDEO_TIMEOUT),
+                &[gst::MessageType::AsyncDone, gst::MessageType::Error],
+            )
+            .ok_or_else(|| anyhow::anyhow!("the video didn't open in time"))?;
+        if let gst::MessageView::Error(e) = msg.view() {
+            anyhow::bail!("{}", e.error());
+        }
+        Ok(())
+    };
+    pipeline.set_state(gst::State::Paused)?;
+    wait()?;
+    if let Some(duration) = pipeline.query_duration::<gst::ClockTime>() {
+        let at = gst::ClockTime::from_seconds(1).min(duration / 10);
+        if at > gst::ClockTime::ZERO
+            && pipeline
+                .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT, at)
+                .is_ok()
+        {
+            wait()?;
+        }
+    }
+    let sink = pipeline
+        .by_name("sink")
+        .and_then(|e| e.downcast::<gstreamer_app::AppSink>().ok())
+        .ok_or_else(|| anyhow::anyhow!("no sink"))?;
+    let sample = sink.pull_preroll()?;
+    let info = gstreamer_video::VideoInfo::from_caps(
+        sample.caps().ok_or_else(|| anyhow::anyhow!("no caps"))?,
+    )?;
+    let buffer = sample.buffer().ok_or_else(|| anyhow::anyhow!("no frame"))?;
+    let frame = gstreamer_video::VideoFrameRef::from_buffer_ref_readable(buffer, &info)
+        .map_err(|_| anyhow::anyhow!("unreadable frame"))?;
+    let (w, h) = (frame.width(), frame.height());
+    let stride = frame.plane_stride()[0] as usize;
+    let data = frame.plane_data(0)?;
+    let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+    for row in 0..h as usize {
+        rgb.extend_from_slice(&data[row * stride..row * stride + w as usize * 3]);
+    }
+    let image = image::RgbImage::from_raw(w, h, rgb).ok_or_else(|| anyhow::anyhow!("bad frame"))?;
+    let mut image = image::DynamicImage::ImageRgb8(image);
+    // Smaller, never larger.
+    if image.width().max(image.height()) > THUMBNAIL_SIZE {
+        image = image.thumbnail(THUMBNAIL_SIZE, THUMBNAIL_SIZE);
+    }
+    image.save_with_format(to, image::ImageFormat::Png)?;
     Ok(())
 }
 
@@ -795,5 +882,39 @@ mod compress_tests {
         .unwrap();
         let (_, name) = compress_image(&data, "sticker.png").unwrap();
         assert_eq!(name, "sticker.png");
+    }
+}
+
+#[cfg(test)]
+mod video_tests {
+    use super::*;
+
+    /// A short test video gets a thumbnail from its frames.
+    #[test]
+    fn a_frame_from_a_video() {
+        use gstreamer as gst;
+        use gstreamer::prelude::*;
+        gst::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("clip.webm");
+        let make = gst::parse::launch(&format!(
+            "videotestsrc num-buffers=60 pattern=smpte ! video/x-raw,width=320,height=240,framerate=30/1 \
+             ! vp8enc ! webmmux ! filesink location={}",
+            video.display()
+        ))
+        .unwrap();
+        make.set_state(gst::State::Playing).unwrap();
+        make.bus()
+            .unwrap()
+            .timed_pop_filtered(gst::ClockTime::from_seconds(20), &[gst::MessageType::Eos])
+            .expect("the test video was made");
+        make.set_state(gst::State::Null).unwrap();
+        let thumb = dir.path().join("thumb.png");
+        video_thumbnail(&video, &thumb).unwrap();
+        let back = image::open(&thumb).unwrap();
+        assert_eq!((back.width(), back.height()), (320, 240));
+        // Not a file that plays: no thumbnail, and no hang.
+        std::fs::write(dir.path().join("bad.mp4"), b"nothing").unwrap();
+        assert!(video_thumbnail(&dir.path().join("bad.mp4"), &thumb).is_err());
     }
 }

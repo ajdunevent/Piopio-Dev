@@ -1783,11 +1783,13 @@ impl ChatPage {
             has_file && !text(m, "file-thumbnail").is_empty() && !text(m, "file-path").is_empty();
         if picture {
             let hidden = self.picture_hidden(m);
+            let kind = shown_kind(m);
             let (icon, label) = if hidden {
-                ("view-reveal-symbolic", "Show Image")
+                ("view-reveal-symbolic", format!("Show {kind}"))
             } else {
-                ("view-conceal-symbolic", "Hide Image")
+                ("view-conceal-symbolic", format!("Hide {kind}"))
             };
+            let label = label.as_str();
             let toggle = gtk::Button::builder()
                 .icon_name(icon)
                 .tooltip_text(label)
@@ -1847,7 +1849,33 @@ impl ChatPage {
         let thumbnail = text(m, "file-thumbnail");
         let name = text(m, "file-name");
         if !thumbnail.is_empty() && !path.is_empty() && self.picture_hidden(m) {
-            return self.hidden_picture(&id, &name);
+            return self.hidden_picture(&id, &name, shown_kind(m));
+        }
+        // A frame from the video, with a play button; it plays in the
+        // video player.
+        if !thumbnail.is_empty() && !path.is_empty() && text(m, "file-mime").starts_with("video/") {
+            let picture = gtk::Picture::for_filename(&thumbnail);
+            picture.set_can_shrink(true);
+            picture.set_content_fit(gtk::ContentFit::Cover);
+            picture.set_size_request(PICTURE_WIDTH, PICTURE_HEIGHT);
+            picture.add_css_class("attachment-picture");
+            let play = gtk::Button::builder()
+                .icon_name("media-playback-start-symbolic")
+                .tooltip_text("Play Video")
+                .halign(gtk::Align::Center)
+                .valign(gtk::Align::Center)
+                .css_classes(["osd", "circular", "large-button"])
+                .build();
+            let overlay = gtk::Overlay::builder().child(&picture).build();
+            overlay.add_overlay(&play);
+            overlay.set_tooltip_text(Some(&name));
+            let p = path.clone();
+            play.connect_clicked(move |_| open_file(&p));
+            let click = gtk::GestureClick::new();
+            let p = path.clone();
+            click.connect_released(move |_, _, _, _| open_file(&p));
+            picture.add_controller(click);
+            return overlay.upcast();
         }
         if !thumbnail.is_empty() && !path.is_empty() && flag(m, "file-animated") {
             let p = path.clone();
@@ -1950,7 +1978,7 @@ impl ChatPage {
 
     /// A hidden picture's stand-in; a click shows the picture (it doesn't
     /// open it).
-    fn hidden_picture(self: &Rc<Self>, id: &str, name: &str) -> gtk::Widget {
+    fn hidden_picture(self: &Rc<Self>, id: &str, name: &str, kind: &str) -> gtk::Widget {
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
@@ -1964,7 +1992,7 @@ impl ChatPage {
         );
         content.append(
             &gtk::Label::builder()
-                .label("Hidden Image")
+                .label(format!("Hidden {kind}"))
                 .css_classes(["heading"])
                 .build(),
         );
@@ -2282,11 +2310,16 @@ impl ChatPage {
         let picture = message
             .as_ref()
             .filter(|m| !text(m, "file-thumbnail").is_empty() && !text(m, "file-path").is_empty())
-            .map(|m| self.picture_hidden(m));
-        if let Some(hidden) = picture {
+            .map(|m| (self.picture_hidden(m), shown_kind(m)));
+        if let Some((hidden, kind)) = picture {
             let target = id.to_owned();
+            let label = if hidden {
+                format!("Show {kind}")
+            } else {
+                format!("Hide {kind}")
+            };
             content.append(&item(
-                if hidden { "Show Image" } else { "Hide Image" },
+                &label,
                 Box::new(move |this| this.set_picture_hidden(&target, !hidden)),
             ));
         }
@@ -2640,6 +2673,16 @@ pub(crate) fn open_file(path: &str) {
         gtk::gio::Cancellable::NONE,
         |_| {},
     );
+}
+
+/// What a message with a thumbnail shows, for saying so: "Video" or
+/// "Image".
+fn shown_kind(m: &Dict) -> &'static str {
+    if text(m, "file-mime").starts_with("video/") {
+        "Video"
+    } else {
+        "Image"
+    }
 }
 
 /// The size pictures show at in a conversation; they open full size.

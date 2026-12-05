@@ -11,6 +11,9 @@ authors.workspace = true
 aes-gcm = "0.10"
 anyhow = "1.0.104"
 base64 = "0.22"
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-video = "0.25"
 futures-util = "0.3.34"
 getrandom = "0.3"
 image = { version = "0.25.9", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
