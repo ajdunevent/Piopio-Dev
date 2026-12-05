@@ -68,7 +68,7 @@ pub fn player(thumbnail: &str, path: &str, open: impl Fn() + 'static) -> gtk::Wi
     let picture = gtk::Picture::for_filename(thumbnail);
     picture.set_can_shrink(true);
     picture.set_content_fit(gtk::ContentFit::Cover);
-    picture.set_size_request(240, 180);
+    picture.set_size_request(crate::chat::PICTURE_WIDTH, crate::chat::PICTURE_HEIGHT);
     picture.add_css_class("attachment-picture");
     let play = gtk::Button::builder()
         .icon_name("media-playback-start-symbolic")

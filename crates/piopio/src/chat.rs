@@ -144,6 +144,20 @@ impl ChatPage {
         own_jid: String,
     ) -> Rc<Self> {
         let title = HeaderTitle::new();
+        // Their picture and name open the conversation's details.
+        {
+            let click = gtk::GestureClick::new();
+            let widget = title.widget.clone();
+            click.connect_released(move |gesture, n, _, _| {
+                if n == 1 {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    let _ = widget.activate_action("chat.details", None);
+                }
+            });
+            title.widget.add_controller(click);
+            title.widget.set_cursor_from_name(Some("pointer"));
+            title.widget.set_tooltip_text(Some("Conversation Details"));
+        }
         let people = gtk::MenuButton::builder()
             .icon_name("system-users-symbolic")
             .tooltip_text("People")
@@ -1758,7 +1772,7 @@ impl ChatPage {
             let picture = gtk::Picture::for_filename(&thumbnail);
             picture.set_can_shrink(true);
             picture.set_content_fit(gtk::ContentFit::Cover);
-            picture.set_size_request(240, 180);
+            picture.set_size_request(PICTURE_WIDTH, PICTURE_HEIGHT);
             picture.add_css_class("attachment-picture");
             picture.set_tooltip_text(Some(&name));
             let click = gtk::GestureClick::new();
@@ -1876,8 +1890,8 @@ impl ChatPage {
         let button = gtk::Button::builder()
             .child(&content)
             .tooltip_text(name)
-            .width_request(240)
-            .height_request(180)
+            .width_request(PICTURE_WIDTH)
+            .height_request(PICTURE_HEIGHT)
             .css_classes(["hidden-picture"])
             .build();
         let (weak, id) = (Rc::downgrade(self), id.to_owned());
@@ -2489,7 +2503,7 @@ impl ChatPage {
 }
 
 /// Opens a downloaded file with the app the user chose for its type.
-fn open_file(path: &str) {
+pub(crate) fn open_file(path: &str) {
     if path.is_empty() {
         return;
     }
@@ -2500,6 +2514,10 @@ fn open_file(path: &str) {
         |_| {},
     );
 }
+
+/// The size pictures show at in a conversation; they open full size.
+pub(crate) const PICTURE_WIDTH: i32 = 140;
+pub(crate) const PICTURE_HEIGHT: i32 = 105;
 
 fn text(dict: &Dict, key: &str) -> String {
     dict.get(key)

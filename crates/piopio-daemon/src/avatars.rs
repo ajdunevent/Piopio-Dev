@@ -36,9 +36,15 @@ fn dir() -> std::path::PathBuf {
 }
 
 /// Scales a picture down and saves it as PNG; returns (path, png bytes).
+/// A larger original is kept beside it as `<name>-full.png`, to open.
 fn save_scaled(data: &[u8], name: &str) -> anyhow::Result<(String, Vec<u8>)> {
     let image = image::load_from_memory(data)?;
     let image = if image.width() > SIZE || image.height() > SIZE {
+        std::fs::create_dir_all(dir())?;
+        image.save_with_format(
+            dir().join(format!("{name}-full.png")),
+            image::ImageFormat::Png,
+        )?;
         image.thumbnail(SIZE, SIZE)
     } else {
         image

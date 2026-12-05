@@ -189,6 +189,21 @@ fn build(
     // Who: picture, name and address.
     let avatar = adw::Avatar::new(96, Some(&d.title), true);
     set_avatar_image(&avatar, &d.picture);
+    // Their picture opens like a shared photo, at full size if we have it.
+    if !d.picture.is_empty() {
+        let full = d
+            .picture
+            .strip_suffix(".png")
+            .map(|p| format!("{p}-full.png"));
+        let path = full
+            .filter(|f| std::path::Path::new(f).exists())
+            .unwrap_or_else(|| d.picture.clone());
+        let click = gtk::GestureClick::new();
+        click.connect_released(move |_, _, _, _| crate::chat::open_file(&path));
+        avatar.add_controller(click);
+        avatar.set_cursor_from_name(Some("pointer"));
+        avatar.set_tooltip_text(Some("Open Picture"));
+    }
     let name = gtk::Label::builder()
         .label(&d.title)
         .wrap(true)
