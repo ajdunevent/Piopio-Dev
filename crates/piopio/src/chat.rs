@@ -286,9 +286,10 @@ impl ChatPage {
             .margin_top(6)
             .margin_bottom(6)
             .build();
-        // Photo and video only where there's a camera (filled in below).
+        // Photo and video only where there's a camera, audio only with a
+        // microphone (filled in below).
         let attach_menu = gtk::gio::Menu::new();
-        fill_attach_menu(&attach_menu, false);
+        fill_attach_menu(&attach_menu, false, false);
         let attach = gtk::MenuButton::builder()
             .icon_name("mail-attachment-symbolic")
             .tooltip_text("Share")
@@ -519,16 +520,20 @@ impl ChatPage {
         send.connect_clicked(move |_| do_send());
 
         this.install_attach_actions();
-        // Whether there's a camera: looked at now, and again whenever the
-        // menu opens (a webcam plugged in meanwhile).
+        // Whether there's a camera and a microphone: looked at now, and
+        // again whenever the menu opens (a webcam or headset plugged in
+        // meanwhile). Audio stays when it can't be told.
         {
             let menu = attach_menu.clone();
+            let shown: Rc<Cell<(bool, bool)>> = Rc::new(Cell::new((false, false)));
             let check = move || {
-                let menu = menu.clone();
+                let (menu, shown) = (menu.clone(), shown.clone());
                 glib::spawn_future_local(async move {
                     let camera = capture::has_camera().await;
-                    if menu_has_camera(&menu) != camera {
-                        fill_attach_menu(&menu, camera);
+                    let microphone = capture::has_microphone().await != Some(false);
+                    if shown.get() != (camera, microphone) {
+                        shown.set((camera, microphone));
+                        fill_attach_menu(&menu, camera, microphone);
                     }
                 });
             };
@@ -2584,22 +2589,20 @@ impl ChatPage {
     }
 }
 
-/// The share menu: a file and audio always, a photo and video with a
-/// camera.
-fn fill_attach_menu(menu: &gtk::gio::Menu, camera: bool) {
+/// The share menu: a file always, a photo and video with a camera, audio
+/// with a microphone.
+fn fill_attach_menu(menu: &gtk::gio::Menu, camera: bool, microphone: bool) {
     menu.remove_all();
     menu.append(Some("Choose _File…"), Some("attach.file"));
     if camera {
         menu.append(Some("Take _Photo…"), Some("attach.photo"));
     }
-    menu.append(Some("Record _Audio…"), Some("attach.audio"));
+    if microphone {
+        menu.append(Some("Record _Audio…"), Some("attach.audio"));
+    }
     if camera {
         menu.append(Some("Record _Video…"), Some("attach.video"));
     }
-}
-
-fn menu_has_camera(menu: &gtk::gio::Menu) -> bool {
-    menu.n_items() > 2
 }
 
 /// The clipboard's contents in one format, as bytes.

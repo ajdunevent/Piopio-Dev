@@ -89,12 +89,19 @@ fn camera_sources(portal: Option<i32>) -> Vec<String> {
 }
 
 /// What's recorded or kept besides the preview.
-fn tail(mode: Mode, file: &str) -> String {
+fn tail(mode: Mode, file: &str, sound: bool) -> String {
     match mode {
         Mode::Photo => "t. ! queue leaky=downstream max-size-buffers=1 ! videoconvert \
              ! video/x-raw,format=RGB ! appsink name=still max-buffers=1 drop=true sync=false"
             .into(),
-        // Valves hold the recording back until it's started.
+        // Valves hold the recording back until it's started. Without a
+        // microphone, the picture alone.
+        Mode::Video if !sound => format!(
+            "t. ! queue ! valve name=video-valve drop=true ! videoscale ! videorate \
+             ! video/x-raw,width=[1,{VIDEO_SIDE}],height=[1,{VIDEO_SIDE}],framerate=[1/1,30/1],pixel-aspect-ratio=1/1 \
+             ! videoconvert ! vp8enc deadline=1 cpu-used=8 threads=4 target-bitrate=2000000 keyframe-max-dist=60 \
+             ! queue ! webmmux ! filesink async=false location=\"{file}\""
+        ),
         Mode::Video => format!(
             "t. ! queue ! valve name=video-valve drop=true ! videoscale ! videorate \
              ! video/x-raw,width=[1,{VIDEO_SIDE}],height=[1,{VIDEO_SIDE}],framerate=[1/1,30/1],pixel-aspect-ratio=1/1 \
@@ -153,6 +160,43 @@ pub async fn has_camera() -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether this device has a microphone, without opening it: Some(false)
+/// only when the sound system lists none (its "monitors", which record
+/// what's playing, don't count); None when that can't be told.
+pub async fn has_microphone() -> Option<bool> {
+    if std::env::var("PIOPIO_AUDIO_SOURCE").is_ok() {
+        return Some(true);
+    }
+    blocking(|| {
+        gst::init().ok()?;
+        let monitor = gst::DeviceMonitor::new();
+        monitor.add_filter(Some("Audio/Source"), None);
+        // No sound system to ask.
+        monitor.start().ok()?;
+        let devices = monitor.devices();
+        monitor.stop();
+        if monitor.providers().is_empty() {
+            return None;
+        }
+        Some(devices.iter().any(|d| !is_monitor(d)))
+    })
+    .await
+    .flatten()
+}
+
+fn is_monitor(device: &gst::Device) -> bool {
+    let props = gst::prelude::DeviceExt::properties(device);
+    let prop = |k: &str| {
+        props
+            .as_ref()
+            .and_then(|p| p.get::<String>(k).ok())
+            .unwrap_or_default()
+    };
+    prop("device.class") == "monitor"
+        || prop("media.class").starts_with("Audio/Sink")
+        || gst::prelude::DeviceExt::display_name(device).starts_with("Monitor of")
 }
 
 /// Whether a `/dev/video*` device captures pictures (VIDIOC_QUERYCAP), as
@@ -247,6 +291,7 @@ fn start_camera(
     file: &str,
     portal: Option<std::os::fd::OwnedFd>,
     frames: async_channel::Sender<Frame>,
+    sound: bool,
 ) -> Result<Running, String> {
     gst::init().map_err(|e| format!("GStreamer can't start: {e}"))?;
     let fd = portal.as_ref().map(std::os::fd::AsRawFd::as_raw_fd);
@@ -262,7 +307,7 @@ fn start_camera(
              ! video/x-raw,format=RGBA,width={PREVIEW_WIDTH},pixel-aspect-ratio=1/1 \
              ! appsink name=preview max-buffers=1 drop=true sync=false \
              {}",
-            tail(mode, file)
+            tail(mode, file, sound)
         );
         match try_start(&description, frames.clone()) {
             Ok(pipeline) => {
@@ -671,7 +716,9 @@ pub fn camera(window: &Rc<Window>, mode: Mode, send: impl Fn(Outgoing) + 'static
             } else {
                 None
             };
-            let started = blocking(move || start_camera(mode, &path, portal, frames_tx))
+            // Only a video records sound.
+            let sound = mode == Mode::Video && has_microphone().await != Some(false);
+            let started = blocking(move || start_camera(mode, &path, portal, frames_tx, sound))
                 .await
                 .unwrap_or_else(|| Err("stopped".into()));
             let Some(dialog) = weak.upgrade() else {
