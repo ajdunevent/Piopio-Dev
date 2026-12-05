@@ -123,6 +123,124 @@ impl Drop for Running {
     }
 }
 
+/// Whether this device has a camera Piopio could use, without asking for
+/// it or starting it: the Android camera source (Halium phones), a camera
+/// device that captures (not one that only encodes or decodes), or one
+/// the desktop's camera portal knows.
+pub async fn has_camera() -> bool {
+    if std::env::var("PIOPIO_CAMERA_SOURCE").is_ok() {
+        return true;
+    }
+    let local = blocking(|| {
+        if gst::init().is_err() {
+            return (false, false);
+        }
+        let has = |n: &str| gst::ElementFactory::find(n).is_some();
+        let device = (has("v4l2src") || has("libcamerasrc")) && v4l2_camera_present();
+        (has("droidcamsrc") || device, has("pipewiresrc"))
+    })
+    .await;
+    match local {
+        Some((true, _)) => true,
+        Some((false, true)) => {
+            run(async {
+                match ashpd::desktop::camera::Camera::new().await {
+                    Ok(c) => c.is_present().await.unwrap_or(false),
+                    Err(_) => false,
+                }
+            })
+            .await
+        }
+        _ => false,
+    }
+}
+
+/// Whether a `/dev/video*` device captures pictures (VIDIOC_QUERYCAP), as
+/// opposed to the encoders, decoders and scalers phones have too.
+fn v4l2_camera_present() -> bool {
+    #[repr(C)]
+    struct Capability {
+        driver: [u8; 16],
+        card: [u8; 32],
+        bus_info: [u8; 32],
+        version: u32,
+        capabilities: u32,
+        device_caps: u32,
+        reserved: [u32; 3],
+    }
+    const QUERYCAP: libc::c_ulong = 0x8068_5600;
+    const CAPTURE: u32 = 0x0000_0001;
+    const CAPTURE_MPLANE: u32 = 0x0000_1000;
+    const M2M: u32 = 0x0000_8000;
+    const M2M_MPLANE: u32 = 0x0000_4000;
+    const DEVICE_CAPS: u32 = 0x8000_0000;
+    let Ok(dir) = std::fs::read_dir("/dev") else {
+        return false;
+    };
+    dir.filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with("video"))
+        .any(|e| {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::fs::OpenOptionsExt;
+            let Ok(f) = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(e.path())
+            else {
+                return false;
+            };
+            // SAFETY: a zeroed v4l2_capability is valid, and the ioctl
+            // fills at most its size.
+            let mut cap: Capability = unsafe { std::mem::zeroed() };
+            let ok = unsafe { libc::ioctl(f.as_raw_fd(), QUERYCAP as _, &mut cap) } == 0;
+            let caps = if cap.capabilities & DEVICE_CAPS != 0 {
+                cap.device_caps
+            } else {
+                cap.capabilities
+            };
+            ok && caps & (CAPTURE | CAPTURE_MPLANE) != 0 && caps & (M2M | M2M_MPLANE) == 0
+        })
+}
+
+/// What went wrong, said plainly; GStreamer's own words ("Element failed
+/// to change its state") mean nothing to most people.
+fn plain(error: &str) -> String {
+    let e = error.to_lowercase();
+    if e.contains("busy") || e.contains("in use") {
+        "The camera is being used by another app.".into()
+    } else if e.contains("permission") || e.contains("not allowed") || e.contains("denied") {
+        "Piopio isn't allowed to use the camera.".into()
+    } else if e.contains("no such")
+        || e.contains("cannot identify")
+        || e.contains("not found")
+        || e.contains("no camera")
+    {
+        "No camera was found.".into()
+    } else if e.contains("answer") || e.contains("timed out") {
+        "The camera didn't respond.".into()
+    } else {
+        "The camera couldn't be started.".into()
+    }
+}
+
+/// The first error a pipeline reported, which says more than the state
+/// change that failed because of it.
+fn bus_error(pipeline: &gst::Pipeline) -> Option<String> {
+    let bus = pipeline.bus()?;
+    let msg = bus.timed_pop_filtered(
+        gst::ClockTime::from_mseconds(200),
+        &[gst::MessageType::Error],
+    )?;
+    match msg.view() {
+        gst::MessageView::Error(e) => Some(match e.debug() {
+            Some(d) => format!("{} ({d})", e.error()),
+            None => e.error().to_string(),
+        }),
+        _ => None,
+    }
+}
+
 /// Starts the first camera that works, sending preview frames to `frames`.
 fn start_camera(
     mode: Mode,
@@ -134,7 +252,7 @@ fn start_camera(
     let fd = portal.as_ref().map(std::os::fd::AsRawFd::as_raw_fd);
     let sources = camera_sources(fd);
     if sources.is_empty() {
-        return Err("No camera support is installed".into());
+        return Err("no camera source is installed".into());
     }
     let mut last = String::new();
     for source in sources {
@@ -201,7 +319,8 @@ fn try_start(
         Err(e)
     };
     if let Err(e) = pipeline.set_state(gst::State::Playing) {
-        return fail(&pipeline, e.to_string());
+        let why = bus_error(&pipeline).unwrap_or_else(|| e.to_string());
+        return fail(&pipeline, why);
     }
     let bus = pipeline.bus().expect("a pipeline has a bus");
     let begun = Instant::now();
@@ -568,10 +687,9 @@ pub fn camera(window: &Rc<Window>, mode: Mode, send: impl Fn(Outgoing) + 'static
                     stack.set_visible_child_name("live");
                 }
                 Err(e) => {
-                    failed.set_description(Some(&format!(
-                        "Piopio couldn't start a camera on this device.\n<small>{}</small>",
-                        glib::markup_escape_text(&e)
-                    )));
+                    // The details are for the log, not the page.
+                    glib::g_warning!("piopio", "no camera: {e}");
+                    failed.set_description(Some(&glib::markup_escape_text(&plain(&e))));
                     stack.set_visible_child_name("failed");
                 }
             }
@@ -653,8 +771,9 @@ fn done(
     match result {
         Ok(()) => send(file),
         Err(e) => {
+            glib::g_warning!("piopio", "not saved: {e}");
             if let Some(w) = window.upgrade() {
-                w.toast(&format!("Not saved: {e}"));
+                w.toast("Couldn't save the recording");
             }
         }
     }
@@ -777,9 +896,11 @@ pub fn voice(window: &Rc<Window>, send: impl Fn(Outgoing) + 'static) {
         let pipeline = match started {
             Ok(p) => p,
             Err(e) => {
+                glib::g_warning!("piopio", "no microphone: {e}");
                 clock.set_label("No Microphone");
+                clock.remove_css_class("title-1");
+                clock.add_css_class("title-2");
                 level.set_visible(false);
-                icon.set_tooltip_text(Some(&e));
                 return;
             }
         };
@@ -806,9 +927,9 @@ pub fn voice(window: &Rc<Window>, send: impl Fn(Outgoing) + 'static) {
                     }
                 }
                 gst::MessageView::Error(e) => {
+                    glib::g_warning!("piopio", "recording stopped: {}", e.error());
                     if let Some(c) = clock_w.upgrade() {
                         c.set_label("Recording Stopped");
-                        c.set_tooltip_text(Some(&e.error().to_string()));
                     }
                 }
                 _ => {}
@@ -865,6 +986,30 @@ mod tests {
         assert_eq!(turn_for("right-up"), "counterclockwise");
         assert_eq!(turn_for("bottom-up"), "rotate-180");
         assert_eq!(turn_for("undefined"), "none");
+    }
+
+    #[test]
+    fn plain_errors() {
+        assert_eq!(
+            plain("Element failed to change its state"),
+            "The camera couldn't be started."
+        );
+        assert_eq!(
+            plain("Could not open device '/dev/video0': Device or resource busy"),
+            "The camera is being used by another app."
+        );
+        assert_eq!(
+            plain("Cannot identify device '/dev/video9'. (No such file or directory)"),
+            "No camera was found."
+        );
+        assert_eq!(
+            plain("no camera source is installed"),
+            "No camera was found."
+        );
+        assert_eq!(
+            plain("Permission denied"),
+            "Piopio isn't allowed to use the camera."
+        );
     }
 
     #[test]

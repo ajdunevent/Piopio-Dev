@@ -17,6 +17,7 @@ gstreamer = "0.25"
 gstreamer-app = "0.25"
 gstreamer-video = "0.25"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+libc = "0.2"
 libspelling = "0.5"
 piopio-call = { version = "0.1.0", path = "../piopio-call" }
 piopio-dbus = { version = "0.1.0", path = "../piopio-dbus" }

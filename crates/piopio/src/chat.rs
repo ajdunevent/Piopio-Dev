@@ -286,11 +286,9 @@ impl ChatPage {
             .margin_top(6)
             .margin_bottom(6)
             .build();
+        // Photo and video only where there's a camera (filled in below).
         let attach_menu = gtk::gio::Menu::new();
-        attach_menu.append(Some("Choose _File…"), Some("attach.file"));
-        attach_menu.append(Some("Take _Photo…"), Some("attach.photo"));
-        attach_menu.append(Some("Record _Audio…"), Some("attach.audio"));
-        attach_menu.append(Some("Record _Video…"), Some("attach.video"));
+        fill_attach_menu(&attach_menu, false);
         let attach = gtk::MenuButton::builder()
             .icon_name("mail-attachment-symbolic")
             .tooltip_text("Share")
@@ -521,6 +519,26 @@ impl ChatPage {
         send.connect_clicked(move |_| do_send());
 
         this.install_attach_actions();
+        // Whether there's a camera: looked at now, and again whenever the
+        // menu opens (a webcam plugged in meanwhile).
+        {
+            let menu = attach_menu.clone();
+            let check = move || {
+                let menu = menu.clone();
+                glib::spawn_future_local(async move {
+                    let camera = capture::has_camera().await;
+                    if menu_has_camera(&menu) != camera {
+                        fill_attach_menu(&menu, camera);
+                    }
+                });
+            };
+            check();
+            attach.connect_active_notify(move |b| {
+                if b.is_active() {
+                    check();
+                }
+            });
+        }
 
         let weak = Rc::downgrade(&this);
         mode_cancel.connect_clicked(move |_| {
@@ -2564,6 +2582,24 @@ impl ChatPage {
         });
         self.scroll_to_end();
     }
+}
+
+/// The share menu: a file and audio always, a photo and video with a
+/// camera.
+fn fill_attach_menu(menu: &gtk::gio::Menu, camera: bool) {
+    menu.remove_all();
+    menu.append(Some("Choose _File…"), Some("attach.file"));
+    if camera {
+        menu.append(Some("Take _Photo…"), Some("attach.photo"));
+    }
+    menu.append(Some("Record _Audio…"), Some("attach.audio"));
+    if camera {
+        menu.append(Some("Record _Video…"), Some("attach.video"));
+    }
+}
+
+fn menu_has_camera(menu: &gtk::gio::Menu) -> bool {
+    menu.n_items() > 2
 }
 
 /// The clipboard's contents in one format, as bytes.

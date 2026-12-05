@@ -2391,6 +2391,7 @@ dependencies = [
  "gstreamer-video",
  "image",
  "libadwaita",
+ "libc",
  "libspelling",
  "piopio-call",
  "piopio-dbus",
