@@ -1754,7 +1754,44 @@ impl ChatPage {
                 );
             }
         }
-        bubble.append(&meta);
+        // A picture can be hidden or shown from right here, opposite the
+        // time: no menu, and the same for touch and mouse.
+        let picture =
+            has_file && !text(m, "file-thumbnail").is_empty() && !text(m, "file-path").is_empty();
+        if picture {
+            let hidden = self.picture_hidden(m);
+            let (icon, label) = if hidden {
+                ("view-reveal-symbolic", "Show Image")
+            } else {
+                ("view-conceal-symbolic", "Hide Image")
+            };
+            let toggle = gtk::Button::builder()
+                .icon_name(icon)
+                .tooltip_text(label)
+                .valign(gtk::Align::Center)
+                .css_classes(["flat", "circular", "picture-toggle"])
+                .build();
+            toggle.update_property(&[gtk::accessible::Property::Label(label)]);
+            let (weak, id) = (Rc::downgrade(self), id.clone());
+            toggle.connect_clicked(move |_| {
+                if let Some(this) = weak.upgrade() {
+                    this.set_picture_hidden(&id, !hidden);
+                }
+            });
+            // At either end without asking for more width (an expanding
+            // gap would stretch the picture's height to the window's width).
+            let footer = gtk::CenterBox::new();
+            if outgoing {
+                footer.set_start_widget(Some(&toggle));
+                footer.set_end_widget(Some(&meta));
+            } else {
+                footer.set_start_widget(Some(&meta));
+                footer.set_end_widget(Some(&toggle));
+            }
+            bubble.append(&footer);
+        } else {
+            bubble.append(&meta);
+        }
 
         let column = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
