@@ -18,6 +18,7 @@ use zbus::zvariant::{OwnedValue, Value};
 
 use crate::client::{self, run};
 use crate::window::Window;
+use crate::{attach, capture};
 
 const PAGE: u32 = 50;
 /// The reactions offered in a message's menu.
@@ -94,7 +95,7 @@ pub struct ChatPage {
     decorations: RefCell<HashMap<String, gtk::Label>>,
     /// What the peer's apps support; empty while unknown.
     peer_features: RefCell<Vec<String>>,
-    attach: gtk::Button,
+    attach: gtk::MenuButton,
     /// Who is in a group chat, and leaving or rejoining it.
     people: gtk::MenuButton,
     is_room: Cell<bool>,
@@ -271,9 +272,16 @@ impl ChatPage {
             .margin_top(6)
             .margin_bottom(6)
             .build();
-        let attach = gtk::Button::builder()
+        let attach_menu = gtk::gio::Menu::new();
+        attach_menu.append(Some("Choose _File…"), Some("attach.file"));
+        attach_menu.append(Some("Take _Photo…"), Some("attach.photo"));
+        attach_menu.append(Some("Record _Audio…"), Some("attach.audio"));
+        attach_menu.append(Some("Record _Video…"), Some("attach.video"));
+        let attach = gtk::MenuButton::builder()
             .icon_name("mail-attachment-symbolic")
-            .tooltip_text("Share a File")
+            .tooltip_text("Share")
+            .menu_model(&attach_menu)
+            .direction(gtk::ArrowType::Up)
             .css_classes(["flat", "circular", "composer-button"])
             .valign(gtk::Align::Center)
             .build();
@@ -471,12 +479,7 @@ impl ChatPage {
         });
         send.connect_clicked(move |_| do_send());
 
-        let weak = Rc::downgrade(&this);
-        attach.connect_clicked(move |_| {
-            if let Some(this) = weak.upgrade() {
-                this.pick_file();
-            }
-        });
+        this.install_attach_actions();
 
         let weak = Rc::downgrade(&this);
         mode_cancel.connect_clicked(move |_| {
@@ -1886,130 +1889,86 @@ impl ChatPage {
         button.upcast()
     }
 
-    /// Asks for a file and shares it.
-    /// Shows a pasted picture and sends it (as PNG) if wanted.
-    fn offer_image(self: &Rc<Self>, texture: gdk::Texture) {
+    /// What the share menu offers: a file, or something made now.
+    fn install_attach_actions(self: &Rc<Self>) {
+        let group = gtk::gio::SimpleActionGroup::new();
+        let add = |name: &str, f: fn(&Rc<Self>)| {
+            let action = gtk::gio::SimpleAction::new(name, None);
+            let weak = Rc::downgrade(self);
+            action.connect_activate(move |_, _| {
+                if let Some(this) = weak.upgrade() {
+                    f(&this);
+                }
+            });
+            group.add_action(&action);
+        };
+        add("file", |this| this.pick_file());
+        add("photo", |this| this.capture(Some(capture::Mode::Photo)));
+        add("video", |this| this.capture(Some(capture::Mode::Video)));
+        add("audio", |this| this.capture(None));
+        self.page.insert_action_group("attach", Some(&group));
+    }
+
+    /// Takes a photo or records (video, or a voice message with no mode),
+    /// then asks before sending it.
+    fn capture(self: &Rc<Self>, mode: Option<capture::Mode>) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
-        let picture = gtk::Picture::builder()
-            .paintable(&texture)
-            .can_shrink(true)
-            .content_fit(gtk::ContentFit::Contain)
-            .height_request(220)
-            .css_classes(["attachment-picture"])
-            .build();
-        let ask = adw::AlertDialog::new(Some("Send Image?"), None);
-        ask.set_extra_child(Some(&picture));
-        ask.add_responses(&[("cancel", "_Cancel"), ("send", "_Send")]);
-        ask.set_response_appearance("send", adw::ResponseAppearance::Suggested);
-        ask.set_default_response(Some("send"));
-        let (proxy, weak) = (self.proxy.clone(), self.window.clone());
-        ask.connect_response(None, move |_, response| {
-            if response != "send" {
-                return;
+        let weak = Rc::downgrade(self);
+        let send = move |file: attach::Outgoing| {
+            if let Some(this) = weak.upgrade() {
+                this.offer(vec![file]);
             }
-            let png = texture.save_to_png_bytes();
-            let (proxy, weak) = (proxy.clone(), weak.clone());
-            glib::spawn_future_local(async move {
-                let sent = run(async move {
-                    // Written to a private temporary file for the daemon to
-                    // read, and removed once it has.
-                    let path = glib::tmp_dir().join(format!(
-                        "piopio-pasted-{}-{}.png",
-                        std::process::id(),
-                        glib::monotonic_time()
-                    ));
-                    std::fs::write(&path, &png)
-                        .map_err(|e| zbus::Error::Failure(format!("can't keep the image: {e}")))?;
-                    let file = std::fs::File::open(&path);
-                    let _ = std::fs::remove_file(&path);
-                    let file = file
-                        .map_err(|e| zbus::Error::Failure(format!("can't read the image: {e}")))?;
-                    let name = format!(
-                        "image-{}.png",
-                        glib::DateTime::now_local()
-                            .ok()
-                            .and_then(|d| d.format("%Y%m%d-%H%M%S").ok())
-                            .map(|s| s.to_string())
-                            .unwrap_or_default()
-                    );
-                    proxy
-                        .send_file(zbus::zvariant::Fd::from(&file), &name, HashMap::new())
-                        .await
-                })
-                .await;
-                if let (Err(e), Some(w)) = (sent, weak.upgrade()) {
-                    w.toast(&format!("Not sent: {}", client::explain(&e)));
-                }
-            });
-        });
-        ask.present(Some(&window.window));
+        };
+        match mode {
+            Some(mode) => capture::camera(&window, mode, send),
+            None => capture::voice(&window, send),
+        }
     }
 
+    /// A pasted or dropped picture, offered like a file.
+    fn offer_image(self: &Rc<Self>, texture: gdk::Texture) {
+        if let Some(window) = self.window.upgrade() {
+            attach::offer_texture(&window, self.proxy.clone(), texture);
+        }
+    }
+
+    /// Asks for files to share.
     fn pick_file(self: &Rc<Self>) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
         let dialog = gtk::FileDialog::builder()
-            .title("Share a File")
+            .title("Share Files")
             .modal(true)
             .build();
-        let (proxy, weak) = (self.proxy.clone(), self.window.clone());
-        dialog.open(
+        let weak = Rc::downgrade(self);
+        dialog.open_multiple(
             Some(&window.window),
             gtk::gio::Cancellable::NONE,
             move |result| {
-                let Ok(file) = result else { return };
-                let Some(path) = file.path() else { return };
-                send_path(proxy.clone(), weak.clone(), path);
+                let Ok(list) = result else { return };
+                let paths = list
+                    .iter::<gtk::gio::File>()
+                    .filter_map(|f| f.ok()?.path())
+                    .collect();
+                if let Some(this) = weak.upgrade() {
+                    this.offer_files(paths);
+                }
             },
         );
     }
 
-    /// Asks before sending dropped files, showing a single picture.
+    /// Asks before sending chosen or dropped files.
     fn offer_files(self: &Rc<Self>, paths: Vec<std::path::PathBuf>) {
-        let Some(window) = self.window.upgrade() else {
-            return;
-        };
-        let name_of = |p: &std::path::Path| {
-            p.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "file".into())
-        };
-        let (heading, body) = match paths.as_slice() {
-            [one] => (format!("Send “{}”?", name_of(one)), None),
-            many => (
-                format!("Send {} Files?", many.len()),
-                Some(
-                    many.iter()
-                        .map(|p| name_of(p))
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                ),
-            ),
-        };
-        let ask = adw::AlertDialog::new(Some(&heading), body.as_deref());
-        if let [one] = paths.as_slice()
-            && let Ok(texture) = gdk::Texture::from_filename(one)
-        {
-            let picture = gtk::Picture::for_paintable(&texture);
-            picture.set_can_shrink(true);
-            picture.set_size_request(-1, 200);
-            ask.set_extra_child(Some(&picture));
+        self.offer(paths.into_iter().map(attach::Outgoing::chosen).collect());
+    }
+
+    fn offer(self: &Rc<Self>, files: Vec<attach::Outgoing>) {
+        if let Some(window) = self.window.upgrade() {
+            attach::offer(&window, self.proxy.clone(), files);
         }
-        ask.add_responses(&[("cancel", "_Cancel"), ("send", "_Send")]);
-        ask.set_response_appearance("send", adw::ResponseAppearance::Suggested);
-        ask.set_default_response(Some("send"));
-        let (proxy, weak) = (self.proxy.clone(), self.window.clone());
-        ask.connect_response(None, move |_, response| {
-            if response == "send" {
-                for path in &paths {
-                    send_path(proxy.clone(), weak.clone(), path.clone());
-                }
-            }
-        });
-        ask.present(Some(&window.window));
     }
 
     /// Reaction chips under a message; tapping one adds or removes ours.
@@ -2881,29 +2840,4 @@ fn state_name(state: &str) -> &'static str {
         "failed" => "Not sent",
         _ => "",
     }
-}
-
-/// Shares a file from disk in the conversation.
-fn send_path(
-    proxy: ConversationProxy<'static>,
-    weak: std::rc::Weak<Window>,
-    path: std::path::PathBuf,
-) {
-    let name = path
-        .file_name()
-        .map(|b| b.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "file".into());
-    glib::spawn_future_local(async move {
-        let sent = run(async move {
-            let f = std::fs::File::open(&path)
-                .map_err(|e| zbus::Error::Failure(format!("can't read the file: {e}")))?;
-            proxy
-                .send_file(zbus::zvariant::Fd::from(&f), &name, HashMap::new())
-                .await
-        })
-        .await;
-        if let (Err(e), Some(w)) = (sent, weak.upgrade()) {
-            w.toast(&format!("Not sent: {}", client::explain(&e)));
-        }
-    });
 }

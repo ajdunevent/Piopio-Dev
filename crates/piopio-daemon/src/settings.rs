@@ -1,6 +1,6 @@
 //! App-wide settings, kept in the database: whether the daemon starts at
 //! login, keeps running with no window, warns before quitting, and
-//! hides pictures until clicked.
+//! hides pictures until clicked, and shrinks photos before sending.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -15,6 +15,7 @@ pub struct Settings {
     run_in_background: AtomicBool,
     warn_on_quit: AtomicBool,
     hide_images: AtomicBool,
+    compress_images: AtomicBool,
 }
 
 /// The settings, once [`load`] has run.
@@ -34,6 +35,9 @@ pub async fn load(store: Store) -> Arc<Settings> {
         hide_images: AtomicBool::new(
             store.setting("hide-images").await.ok().flatten().as_deref() == Some("true"),
         ),
+        compress_images: AtomicBool::new(flag(
+            store.setting("compress-images").await.ok().flatten(),
+        )),
         store,
     });
     let _ = SETTINGS.set(settings.clone());
@@ -61,6 +65,18 @@ impl Settings {
     pub async fn set_hide_images(&self, on: bool) {
         self.hide_images.store(on, Ordering::SeqCst);
         let _ = self.store.set_setting("hide-images", on.to_string()).await;
+    }
+
+    pub fn compress_images(&self) -> bool {
+        self.compress_images.load(Ordering::SeqCst)
+    }
+
+    pub async fn set_compress_images(&self, on: bool) {
+        self.compress_images.store(on, Ordering::SeqCst);
+        let _ = self
+            .store
+            .set_setting("compress-images", on.to_string())
+            .await;
     }
 
     pub async fn set_warn_on_quit(&self, on: bool) {

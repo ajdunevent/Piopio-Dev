@@ -122,3 +122,9 @@ button.hidden-picture:hover {
 /* A message found by searching, lit up briefly when shown. */
 .chat-history > .message-row { transition: background-color 600ms ease-out; border-radius: 12px; }
 .chat-history > .message-row.found { background-color: alpha(@accent_bg_color, 0.18); }
+
+/* The camera's shutter: large and round, red for recording. */
+.shutter { min-width: 64px; min-height: 64px; -gtk-icon-size: 28px; background-color: rgba(255, 255, 255, 0.92); color: #242424; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35); }
+.shutter.recording { color: #e01b24; }
+.capture-clock { padding: 4px 12px; border-radius: 999px; font-weight: bold; }
+.camera-view { background-color: black; }

@@ -2128,9 +2128,10 @@ impl ConversationObject {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
         file: zbus::zvariant::OwnedFd,
         name: &str,
-        _options: HashMap<&str, Value<'_>>,
+        options: HashMap<&str, Value<'_>>,
     ) -> zbus::fdo::Result<String> {
         access::check(&header)?;
+        let compress = matches!(options.get("compress"), Some(Value::Bool(true)));
         let peer = self.valid_peer()?;
         self.check_joined().await?;
         let fd: std::os::fd::OwnedFd = file.into();
@@ -2150,6 +2151,19 @@ impl ConversationObject {
                 "the file is too large".into(),
             ));
         }
+        // Before the size check below: shrunk, it may well fit.
+        let (data, name) = if compress {
+            let n = name.to_owned();
+            tokio::task::spawn_blocking(move || match crate::files::compress_image(&data, &n) {
+                Some((smaller, renamed)) => (smaller, renamed),
+                None => (data, n),
+            })
+            .await
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?
+        } else {
+            (data, name.to_owned())
+        };
+        let name = name.as_str();
         // Said now rather than after the upload fails (16: what encrypting
         // adds).
         if let Some(max) = crate::files::upload_limit(&self.session).await

@@ -83,6 +83,12 @@ pub trait Daemon {
     #[zbus(property)]
     fn set_hide_images(&self, on: bool) -> zbus::Result<()>;
 
+    /// Shrink large photos before sending: the last choice made.
+    #[zbus(property)]
+    fn compress_images(&self) -> zbus::Result<bool>;
+    #[zbus(property)]
+    fn set_compress_images(&self, on: bool) -> zbus::Result<()>;
+
     /// The conversation the window shows a focused user ("" for none).
     fn set_viewing(&self, conversation: &str) -> zbus::Result<()>;
 

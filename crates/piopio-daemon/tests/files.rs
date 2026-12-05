@@ -284,3 +284,53 @@ async fn too_large_for_the_server() {
     let messages = chat.get_messages("", 10).await.unwrap();
     assert!(messages.is_empty(), "nothing shown for it: {messages:?}");
 }
+
+/// A photo too large for the server goes once shrunk: as a JPEG, under
+/// the limit.
+#[tokio::test]
+async fn compressed_to_fit() {
+    if test_server().is_none() {
+        eprintln!("PIOPIO_TEST_SERVER not set; skipping");
+        return;
+    }
+    let dot = TestDaemon::start().await.unwrap();
+    let (_, account) = dot.add_local("dot").await;
+    common::wait_until_connected(&account).await;
+    let chat = dot
+        .conversation(account.start_chat("abe@localhost").await.unwrap())
+        .await;
+    // Noise doesn't compress as PNG: about 12 MB, over the test server's
+    // 10 MiB.
+    let mut seed = 7u32;
+    let noisy = image::RgbImage::from_fn(2000, 2000, |_, _| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        let b = (seed >> 16) as u8;
+        image::Rgb([b, b.rotate_left(3), b ^ 0x5a])
+    });
+    let mut png = Vec::new();
+    noisy
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    assert!(png.len() > 10 * 1024 * 1024, "{}", png.len());
+    let mut f = tempfile::tempfile().unwrap();
+    f.write_all(&png).unwrap();
+    use std::io::Seek;
+    f.rewind().unwrap();
+    let mut options = HashMap::new();
+    options.insert("compress", zbus::zvariant::Value::from(true));
+    let id = chat
+        .send_file(zbus::zvariant::Fd::from(&f), "noise.png", options)
+        .await
+        .unwrap();
+    let m = wait_for(60, "the upload", || async {
+        chat.get_messages("", 10)
+            .await
+            .ok()?
+            .into_iter()
+            .find(|m| text(m, "id") == id && !text(m, "body").is_empty())
+    })
+    .await;
+    assert_eq!(text(&m, "file-name"), "noise.jpg");
+    assert_eq!(text(&m, "file-mime"), "image/jpeg");
+    assert_eq!(text(&m, "state"), "sent", "{m:?}");
+}

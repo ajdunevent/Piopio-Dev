@@ -232,6 +232,20 @@ impl Daemon {
         }
     }
 
+    /// Whether a large photo is shrunk before it's sent: the last choice
+    /// made when sending one, on at first. Writable.
+    #[zbus(property)]
+    fn compress_images(&self) -> bool {
+        crate::settings::get().is_none_or(|s| s.compress_images())
+    }
+
+    #[zbus(property)]
+    async fn set_compress_images(&mut self, on: bool) {
+        if let Some(s) = crate::settings::get() {
+            s.set_compress_images(on).await;
+        }
+    }
+
     /// Which conversation (object path) the window has in front of the
     /// user, or "" for none. Its new messages need no notification.
     fn set_viewing(

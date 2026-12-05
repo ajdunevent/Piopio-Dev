@@ -18,12 +18,16 @@ finish-args:
   - --share=ipc
   - --socket=wayland
   - --socket=fallback-x11
-  - --device=dri
+  # The camera, for photos, videos and video calls: phones' cameras are
+  # devices no portal offers (the desktop's camera portal is tried too).
+  - --device=all
   # Calls: the microphone and speakers.
   - --socket=pulseaudio
   # Phones: ringing through Quiet and Silent for chosen conversations.
   - --talk-name=org.sigxcpu.Feedback
   - --system-talk-name=org.freedesktop.login1
+  # Keeping the camera's picture upright as the phone turns.
+  - --system-talk-name=net.hadess.SensorProxy
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
   env:

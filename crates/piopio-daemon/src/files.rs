@@ -449,10 +449,75 @@ async fn store_file(
 }
 
 fn make_thumbnail(data: &[u8], to: &Path) -> anyhow::Result<()> {
-    let image = image::load_from_memory(data)?;
+    let image = decode_upright(data)?;
     let small = image.thumbnail(THUMBNAIL_SIZE, THUMBNAIL_SIZE);
     small.save_with_format(to, image::ImageFormat::Png)?;
     Ok(())
+}
+
+/// Decodes a picture the right way up: phones save photos as the sensor
+/// sees them and say in their EXIF how to turn them.
+pub(crate) fn decode_upright(data: &[u8]) -> image::ImageResult<image::DynamicImage> {
+    use image::ImageDecoder;
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(data))
+        .with_guessed_format()?
+        .into_decoder()?;
+    let orientation = decoder.orientation()?;
+    let mut image = image::DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(orientation);
+    Ok(image)
+}
+
+/// The longest side of a photo shrunk before sending: plenty for a phone
+/// or laptop screen.
+pub const COMPRESSED_SIDE: u32 = 2048;
+
+/// A photo made smaller to send: no larger than [`COMPRESSED_SIDE`], the
+/// right way up, and saved as JPEG (PNG if it has see-through parts),
+/// which also leaves out its metadata, where it was taken included. None
+/// if it isn't a still picture or wouldn't get smaller.
+pub fn compress_image(data: &[u8], name: &str) -> Option<(Vec<u8>, String)> {
+    let mime = mime_of(name);
+    if !matches!(mime, "image/jpeg" | "image/png" | "image/webp") {
+        return None;
+    }
+    // Only its first frame would be kept.
+    if mime == "image/webp"
+        && image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(data))
+            .ok()?
+            .has_animation()
+    {
+        return None;
+    }
+    let mut image = decode_upright(data).ok()?;
+    if image.width().max(image.height()) > COMPRESSED_SIDE {
+        image = image.resize(
+            COMPRESSED_SIDE,
+            COMPRESSED_SIDE,
+            image::imageops::FilterType::Triangle,
+        );
+    }
+    let see_through = image.color().has_alpha() && image.to_rgba8().pixels().any(|p| p[3] < 255);
+    let mut out = Vec::new();
+    let ext = if see_through {
+        image
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .ok()?;
+        "png"
+    } else {
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85);
+        image.to_rgb8().write_with_encoder(encoder).ok()?;
+        "jpg"
+    };
+    if out.len() >= data.len() {
+        return None;
+    }
+    let stem = Path::new(name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "photo".into());
+    Some((out, format!("{stem}.{ext}")))
 }
 
 // --- sending ---------------------------------------------------------------
@@ -670,5 +735,69 @@ mod tests {
         assert!(shared_link(&m, "https://h/p.jpg").is_none(), "needs OOB");
         m.payloads.push(oob_element("https://h/p.jpg"));
         assert!(shared_link(&m, "https://h/p.jpg").is_some());
+    }
+}
+
+#[cfg(test)]
+mod compress_tests {
+    use super::*;
+
+    fn photo(w: u32, h: u32) -> Vec<u8> {
+        // Noise, so it doesn't compress to nothing as PNG.
+        let mut seed = 1u32;
+        let img = image::RgbImage::from_fn(w, h, |_, _| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            let b = (seed >> 16) as u8;
+            image::Rgb([b, b.wrapping_mul(3), b.wrapping_add(90)])
+        });
+        let mut out = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn shrinks_a_big_photo_to_jpeg() {
+        let data = photo(3000, 1000);
+        let (small, name) = compress_image(&data, "beach.png").unwrap();
+        assert_eq!(name, "beach.jpg");
+        assert!(small.len() < data.len());
+        let back = image::load_from_memory(&small).unwrap();
+        assert_eq!((back.width(), back.height()), (2048, 683));
+    }
+
+    #[test]
+    fn leaves_what_it_cannot_shrink() {
+        assert!(compress_image(b"not a picture", "notes.txt").is_none());
+        assert!(compress_image(b"GIF89a", "funny.gif").is_none());
+        // A tiny JPEG doesn't get smaller.
+        let mut tiny = Vec::new();
+        image::RgbImage::new(4, 4)
+            .write_to(
+                &mut std::io::Cursor::new(&mut tiny),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        assert!(compress_image(&tiny, "dot.jpg").is_none());
+    }
+
+    #[test]
+    fn keeps_see_through_pictures_png() {
+        let img = image::RgbaImage::from_fn(2500, 300, |x, _| {
+            image::Rgba([
+                (x % 251) as u8,
+                (x * 7 % 253) as u8,
+                9,
+                if x % 2 == 0 { 0 } else { 255 },
+            ])
+        });
+        let mut data = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut data),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        let (_, name) = compress_image(&data, "sticker.png").unwrap();
+        assert_eq!(name, "sticker.png");
     }
 }
